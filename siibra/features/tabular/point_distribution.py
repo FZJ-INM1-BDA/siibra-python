@@ -16,7 +16,7 @@
 
 from dataclasses import dataclass
 from hashlib import md5
-from typing import TYPE_CHECKING, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from ...core.region import Region
     from ...core.space import Space
     from ...locations.location import Location
+    from ...volumes.volume import Volume
 
 
 class PointDistribution(tabular.Tabular):
@@ -53,6 +54,10 @@ class PointDistribution(tabular.Tabular):
     If an affine is given, it maps the coordinates as stored, e.g. voxel
     indices of an atlas, to these RAS+ millimetres. It is applied whenever
     the data is read; the file and its cached copy stay unchanged.
+
+    A point distribution may come with the images its points were obtained
+    from, e.g. an image patch and its layer map, as volumes registered to its
+    space.
     """
 
     _default_modality = "point distribution"
@@ -68,6 +73,7 @@ class PointDistribution(tabular.Tabular):
         datasets: list = None,
         id: str = None,
         prerelease: bool = False,
+        volumes: Dict[str, Callable[[str], "Volume"]] = None,
     ):
         """
         Parameters
@@ -92,6 +98,11 @@ class PointDistribution(tabular.Tabular):
         datasets : list, optional
         id : str, optional
         prerelease : bool, default: False
+        volumes : dict, optional
+            The images the points were obtained from, registered to the space
+            of the points: for each name, a function building the volume,
+            given the volume's full name. Volumes are only built when
+            accessed.
         """
         if sample is None or str(sample) == "":
             raise ValueError(f"A {self.__class__.__name__} needs a sample.")
@@ -112,6 +123,8 @@ class PointDistribution(tabular.Tabular):
         self._loader = loader
         self._affine = affine
         self.sample = str(sample)
+        self._volume_builders = dict(volumes or {})
+        self._volumes_cached: Dict[str, "Volume"] = None
 
     @property
     def name(self) -> str:
@@ -127,6 +140,21 @@ class PointDistribution(tabular.Tabular):
     def affine(self) -> Union[np.ndarray, None]:
         """Transformation from the stored coordinates to RAS+ millimetres, if any."""
         return None if self._affine is None else self._affine.copy()
+
+    @property
+    def volumes(self) -> Dict[str, "Volume"]:
+        """
+        The images the points were obtained from, by name, e.g. "image
+        patch", registered to the space of the points; empty if there are
+        none. The name of each volume adds the id of this feature, so that it
+        is unique across features.
+        """
+        if self._volumes_cached is None:
+            self._volumes_cached = {
+                name: build(f"{name} ({self.id})")
+                for name, build in self._volume_builders.items()
+            }
+        return dict(self._volumes_cached)
 
     @property
     def id(self) -> str:
