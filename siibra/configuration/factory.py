@@ -812,7 +812,6 @@ class Factory:
             prerelease=spec.get("prerelease", False),
         )
 
-
     @classmethod
     def from_json(cls, spec: dict):
 
