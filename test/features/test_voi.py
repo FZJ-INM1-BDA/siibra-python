@@ -11,7 +11,7 @@ def test_pli_volume_transform():
         assert any(word in n for n in modalities)
 
     fibre_orient_feats = [f for f in vois if "fibre orientation map" in f.modality]
-    assert len(fibre_orient_feats) == 2, "expecting 1 FOM volume"  # may need to fix in future
+    assert len(fibre_orient_feats) == 3, "expecting 3 FOM volume"  # may need to fix in future
 
     assert any(
         p._url

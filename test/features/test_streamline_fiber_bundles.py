@@ -14,7 +14,7 @@ from siibra.configuration.factory import Factory  # noqa: E402
 from siibra.core import space  # noqa: E402
 from siibra.core.region import Region  # noqa: E402
 from siibra.features.anchor import AnatomicalAnchor  # noqa: E402
-from siibra.features.connectivity import StreamlineFiberBundles  # noqa: E402
+from siibra.features.connectivity_features import StreamlineFiberBundles  # noqa: E402
 from siibra.retrieval import requests  # noqa: E402
 from test.features.streamline_files import STREAMLINES, write_trx  # noqa: E402
 

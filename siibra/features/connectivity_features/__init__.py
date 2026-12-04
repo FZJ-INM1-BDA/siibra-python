@@ -22,14 +22,3 @@ from .streamline_counts import StreamlineCounts
 from .streamline_lengths import StreamlineLengths
 from .tracing_connectivity import TracingConnectivity
 from .streamline_fiber_bundles import StreamlineFiberBundles
-
-
-def __dir__():
-    return [
-        "FunctionalConnectivity",
-        "StreamlineCounts",
-        "StreamlineLengths",
-        "TracingConnectivity",
-        "AnatomoFunctionalConnectivity",
-        "StreamlineFiberBundles",
-    ]

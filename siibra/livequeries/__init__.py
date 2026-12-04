@@ -18,5 +18,6 @@ from .allen import AllenBrainAtlasQuery
 from .bigbrain import LayerwiseBigBrainIntensityQuery, BigBrainProfileQuery
 from .ebrains import EbrainsFeatureQuery
 from .local_field_potential import LFPQuery, RegionalLFPQuery
-from .streamline_bundles import BundleFilterQuery
 from .functional_fingerprint import FunctionalFingerprintQuery
+from .macaque_receptors import MacaqueReceptorFingerprintQuery
+from .streamline_bundles import BundleFilterQuery

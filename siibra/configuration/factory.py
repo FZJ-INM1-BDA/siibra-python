@@ -15,13 +15,13 @@
 
 from os import path
 import json
-from typing import List, Dict, Callable, Optional
-from functools import wraps
+from typing import List, Dict, Callable, NamedTuple, Optional
+from functools import partial, wraps
 
 import numpy as np
 
 from ..commons import logger, Species
-from ..features import anchor, connectivity
+from ..features import anchor, connectivity_features
 from ..features.tabular import (
     tabular,
     receptor_density_profile,
@@ -29,12 +29,13 @@ from ..features.tabular import (
     cell_density_profile,
     layerwise_cell_density,
     regional_timeseries_activity,
+    point_distribution,
     regional_functional_activation,
 )
 from ..features.image import image, sections, volume_of_interest
 from ..core import atlas, parcellation, space, region
 from ..locations import point, pointcloud, boundingbox
-from ..retrieval.requests import FileLoader, HttpRequest, find_suitable_decoder
+from ..retrieval.requests import Decoder, FileLoader, HttpRequest, find_suitable_decoder
 from ..retrieval import datasets, repositories, bids
 from ..volumes import volume, sparsemap, parcellationmap
 from ..volumes.providers.provider import VolumeProvider
@@ -54,6 +55,21 @@ def build_type(type_str: str):
         return inner
 
     return outer
+
+
+class SpecFile(NamedTuple):
+    """One entry of the `files` of a spec that builds one feature per file."""
+
+    key: str
+    """Key of the entry in `files`, e.g. a subject."""
+    filename: str
+    """Path of the file in the repository, as given in `files`."""
+    connector: repositories.RepositoryConnector
+    """Connector of the repository of the spec, shared by all its files."""
+    decode_func: Optional[Decoder]
+    """Decoder for the file, from the `decoder` of the spec and the file name."""
+    id: Optional[str]
+    """Id of the feature, if the spec has an `@id`."""
 
 
 def extract_bids_info(
@@ -162,7 +178,11 @@ class Factory:
         return list(map(cls.build_volume, volume_specs))
 
     @classmethod
-    def extract_anchor(cls, spec):
+    def extract_anchor(cls, spec, space=None):
+        """
+        The anatomical anchor of a spec: its region (or parcellation) and its
+        location, and the given space, if any. One of them is required.
+        """
         if spec.get("region"):
             region = spec["region"]
         elif spec.get("parcellation", {}).get("@id"):
@@ -179,10 +199,9 @@ class Factory:
         else:
             location = None
 
-        if (region is None) and (location is None):
-            print(spec)
+        if (region is None) and (location is None) and (space is None):
             raise RuntimeError(
-                "Spec provides neither region or location - no anchor can be extracted."
+                "Spec provides neither region, location nor space - no anchor can be extracted."
             )
 
         if "species" in spec:
@@ -193,7 +212,7 @@ class Factory:
             raise ValueError(f"No species information found in spec {spec}")
 
         return anchor.AnatomicalAnchor(
-            region=region, location=location, species=species
+            region=region, location=location, species=species, space=space
         )
 
     @classmethod
@@ -210,12 +229,59 @@ class Factory:
                 project=repospec["project"],
                 reftag=repospec["branch"],
             )
+        if spectype == "siibra/repository/dataproxy/v1.0.0":
+            return repositories.DataProxyConnector(
+                repospec["bucketname"],
+                main_folder=repospec.get("folder", ""),
+            )
 
         logger.warning(
             "Do not know how to create a repository "
             f"connector from specification type {spectype}."
         )
         return None
+
+    @classmethod
+    def expand_files(cls, spec) -> List[SpecFile]:
+        """
+        One entry per file in the `files` of a spec, for builders that create
+        one feature per file.
+
+        The files are linked exactly, relative to the `repository` of the
+        spec; nothing is listed. If the spec has an `@id`, each entry gets the
+        id `<@id>--<key>`, so that features of one spec never share an id.
+
+        Raises
+        ------
+        ValueError
+            If the spec has no repository, or one no connector can be created
+            for.
+        """
+        if "base_url" in spec:
+            raise ValueError(
+                f"{spec.get('@type')}: 'base_url' is not supported anymore. Give the "
+                "location of the files as a 'repository', e.g. of type "
+                "siibra/repository/dataproxy/v1.0.0."
+            )
+        if not spec.get("repository"):
+            raise ValueError(f"{spec.get('@type')}: the spec needs a 'repository' for its files.")
+        connector = cls.extract_connector(spec)
+        if connector is None:
+            raise ValueError(
+                f"{spec.get('@type')}: no connector for repository type "
+                f"{spec['repository'].get('@type')}."
+            )
+        spec_id = spec.get("@id")
+        return [
+            SpecFile(
+                key=key,
+                filename=filename,
+                connector=connector,
+                decode_func=find_suitable_decoder(filename, spec.get("decoder")),
+                id=None if spec_id is None else f"{spec_id}--{key}",
+            )
+            for key, filename in spec.get("files", {}).items()
+        ]
 
     @classmethod
     @build_type("juelich/iav/atlas/v1.0.0")
@@ -411,7 +477,14 @@ class Factory:
     @classmethod
     @build_type("siibra/location/boundingbox/v0.1")
     def build_boundingbox(cls, spec):
-        bboxspec = spec.get("boundingbox", None)
+        """
+        Build the bounding box of a spec: the spec itself if it is a bounding
+        box, e.g. a 'location', or else its 'boundingbox', e.g. of a volume.
+        """
+        if spec.get("@type") == "siibra/location/boundingbox/v0.1":
+            bboxspec = spec
+        else:
+            bboxspec = spec.get("boundingbox", None)
         if bboxspec is None:
             return None
         space_spec = bboxspec.get("space")
@@ -574,25 +647,18 @@ class Factory:
     @classmethod
     @build_type("siibra/feature/connectivitymatrix/v0.3")
     def build_connectivity_matrix(cls, spec):
-        files = spec.get("files", {})
         modality = spec["modality"]
         try:
-            conn_cls = getattr(connectivity, modality)
+            conn_cls = getattr(connectivity_features, modality)
         except Exception:
             raise ValueError(
                 f"No method for building connectivity matrix of type {modality}."
             )
 
-        repo_connector = (
-            cls.extract_connector(spec) if spec.get("repository", None) else None
-        )
-        if repo_connector is None:
-            base_url = spec.get("base_url", "")
         kwargs = {
             "cohort": spec.get("cohort", ""),
             "modality": modality,
             "regions": spec["regions"],
-            "connector": repo_connector,
             "anchor": cls.extract_anchor(spec),
             "description": spec.get("description", ""),
             "datasets": cls.extract_datasets(spec),
@@ -603,25 +669,22 @@ class Factory:
             kwargs["paradigm"] = paradigm
         files_indexed_by = spec.get("files_indexed_by", "subject")
         assert files_indexed_by in ["subject", "feature"]
-        conn_by_file = []
-        for fkey, filename in files.items():
-            kwargs.update(
-                {
-                    "filename": filename,
-                    "subject": fkey if files_indexed_by == "subject" else "average",
-                    "feature": fkey if files_indexed_by == "feature" else None,
-                    "connector": repo_connector or base_url + filename,
-                    "decode_func": find_suitable_decoder(filename, spec.get("decoder", None)),
-                    "id": spec.get("@id", None),
-                }
+        return [
+            conn_cls(
+                **kwargs,
+                filename=entry.filename,
+                subject=entry.key if files_indexed_by == "subject" else "average",
+                feature=entry.key if files_indexed_by == "feature" else None,
+                connector=entry.connector,
+                decode_func=entry.decode_func,
+                id=entry.id,
             )
-            conn_by_file.append(conn_cls(**kwargs))
-        return conn_by_file
+            for entry in cls.expand_files(spec)
+        ]
 
     @classmethod
     @build_type("siibra/feature/timeseries/activity/v0.1")
     def build_activity_timeseries(cls, spec):
-        files = spec.get("files", {})
         modality = spec["modality"]
         try:
             timeseries_cls = getattr(regional_timeseries_activity, modality)
@@ -632,7 +695,6 @@ class Factory:
             "cohort": spec.get("cohort", ""),
             "modality": modality,
             "regions": spec["regions"],
-            "connector": cls.extract_connector(spec),
             "anchor": cls.extract_anchor(spec),
             "description": spec.get("description", ""),
             "datasets": cls.extract_datasets(spec),
@@ -642,18 +704,89 @@ class Factory:
         paradigm = spec.get("paradigm")
         if paradigm:
             kwargs["paradigm"] = paradigm
-        timeseries_by_file = []
-        for fkey, filename in files.items():
-            kwargs.update({
-                "filename": filename,
-                "subject": fkey,
-                "id": spec.get("@id", None),
-                "decode_func": find_suitable_decoder(filename, spec.get("decoder", None)),
-            })
-            timeseries_by_file.append(timeseries_cls(**kwargs))
-        return timeseries_by_file
+        return [
+            timeseries_cls(
+                **kwargs,
+                filename=entry.filename,
+                subject=entry.key,
+                connector=entry.connector,
+                decode_func=entry.decode_func,
+                id=entry.id,
+            )
+            for entry in cls.expand_files(spec)
+        ]
 
     @classmethod
+    def _build_point_distributions(cls, spec, feature_cls) -> List["point_distribution.PointDistribution"]:
+        """
+        One feature per file of the spec, each with a loader of exactly that
+        file. The key of the file in `files` is the feature's sample.
+        """
+        if "space" not in spec:
+            raise ValueError("A point distribution spec needs the reference space of its points in 'space'.")
+        volume_builders = cls._extract_point_distribution_volumes(spec)
+        # one anchor and one list of datasets for all features of the spec;
+        # the anchor's space is the space of the points
+        common = {
+            "anchor": cls.extract_anchor(spec, space=spec["space"]["@id"]),
+            "affine": (spec.get("transform") or {}).get("affine"),
+            "modality": spec.get("modality"),
+            "description": spec.get("description", ""),
+            "datasets": cls.extract_datasets(spec),
+            "prerelease": spec.get("prerelease", False),
+        }
+        return [
+            feature_cls(
+                **common,
+                sample=entry.key,
+                loader=entry.connector.get_loader(entry.filename, decode_func=entry.decode_func),
+                id=entry.id,
+                volumes=volume_builders.get(entry.key),
+            )
+            for entry in cls.expand_files(spec)
+        ]
+
+    @classmethod
+    def _extract_point_distribution_volumes(cls, spec) -> Dict[str, Dict[str, Callable]]:
+        """
+        For each sample with volumes, a function per volume name that builds
+        the volume in the spec's space, given the volume's full name.
+        """
+        volumes = spec.get("volumes") or {}
+        unknown = set(volumes) - set(spec.get("files", {}))
+        if unknown:
+            raise ValueError(f"'volumes' has samples that are not in 'files': {sorted(unknown)}")
+        builders = {}
+        for sample, volume_specs in volumes.items():
+            names = [volume_spec.get("name") for volume_spec in volume_specs]
+            if not all(names) or len(set(names)) != len(names):
+                raise ValueError(f"The volumes of sample '{sample}' need unique names, not {names}.")
+            if any("space" in volume_spec for volume_spec in volume_specs):
+                raise ValueError(
+                    f"The volumes of sample '{sample}' are in the space of the points; they take no 'space'."
+                )
+            builders[sample] = {
+                volume_spec["name"]: partial(cls._build_named_volume, {**volume_spec, "space": spec["space"]})
+                for volume_spec in volume_specs
+            }
+        return builders
+
+    @classmethod
+    def _build_named_volume(cls, spec, name: str) -> "volume.Volume":
+        return cls.build_volume({**spec, "name": name})
+
+    @classmethod
+    @build_type("siibra/feature/point_distribution/cell_distribution/v0.1")
+    def build_cell_distribution(cls, spec):
+        return cls._build_point_distributions(spec, point_distribution.CellDistribution)
+
+    @classmethod
+    @build_type("siibra/feature/point_distribution/tracer_distribution/v0.1")
+    def build_tracer_distribution(cls, spec):
+        if not (spec.get("region") or spec.get("location")):
+            raise ValueError("A tracer distribution spec needs its injection site as a 'region' or 'location'.")
+        return cls._build_point_distributions(spec, point_distribution.TracerDistribution)
+
     @build_type("siibra/feature/streamlinefiberbundles/v0.2")
     def build_streamline_fiber_bundles(cls, spec):
         # Anchored to species only: such features are found by querying their
@@ -667,7 +800,7 @@ class Factory:
         src = spec["file"]
         decoder = find_suitable_decoder(src)
         loader = FileLoader(src, func=decoder) if path.exists(src) else HttpRequest(src, func=decoder)
-        return connectivity.StreamlineFiberBundles(
+        return connectivity_features.StreamlineFiberBundles(
             modality=spec["modality"],
             space_spec=spec["space"],
             loader=loader,
