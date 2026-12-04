@@ -24,7 +24,7 @@ from ..commons import logger
 from ..core.assignment import Qualification
 from ..core.region import Region
 from ..features.anchor import AnatomicalAnchor
-from ..features.connectivity.streamline_fiber_bundles import StreamlineFiberBundles
+from ..features.connectivity_features.streamline_fiber_bundles import StreamlineFiberBundles
 from ..retrieval.repositories import DataProxyConnector, RepositoryConnector
 from ..retrieval.requests import find_suitable_decoder
 from ..volumes.volume import Volume

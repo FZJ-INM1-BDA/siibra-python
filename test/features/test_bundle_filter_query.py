@@ -14,7 +14,7 @@ from siibra.core import space  # noqa: E402
 from siibra.core.assignment import Qualification  # noqa: E402
 from siibra.core.parcellation import Parcellation  # noqa: E402
 from siibra.core.region import Region  # noqa: E402
-from siibra.features.connectivity import StreamlineFiberBundles  # noqa: E402
+from siibra.features.connectivity_features import StreamlineFiberBundles  # noqa: E402
 from siibra.livequeries import BundleFilterQuery  # noqa: E402
 from siibra.retrieval.repositories import LocalFileRepository  # noqa: E402
 from siibra.volumes.volume import Volume  # noqa: E402

@@ -2,7 +2,7 @@ import siibra
 import pytest
 from typing import List
 from siibra.features.feature import CompoundFeature
-from siibra.features.connectivity.regional_connectivity import RegionalConnectivity
+from siibra.features.connectivity_features.regional_connectivity import RegionalConnectivity
 from zipfile import ZipFile
 import os
 from time import time
