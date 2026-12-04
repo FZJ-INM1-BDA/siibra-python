@@ -30,11 +30,12 @@ from ..features.tabular import (
     layerwise_cell_density,
     regional_timeseries_activity,
     point_distribution,
+    regional_functional_activation,
 )
 from ..features.image import image, sections, volume_of_interest
 from ..core import atlas, parcellation, space, region
 from ..locations import point, pointcloud, boundingbox
-from ..retrieval.requests import Decoder, find_suitable_decoder
+from ..retrieval.requests import Decoder, FileLoader, HttpRequest, find_suitable_decoder
 from ..retrieval import datasets, repositories, bids
 from ..volumes import volume, sparsemap, parcellationmap
 from ..volumes.providers.provider import VolumeProvider
@@ -516,6 +517,20 @@ class Factory:
         )
 
     @classmethod
+    @build_type("siibra/feature/tabular/regional_functional_activation/v0.1")
+    def build_regional_functional_activation(cls, spec):
+        return regional_functional_activation.RegionalFunctionalActivation(
+            file=spec["file"],
+            decoder=find_suitable_decoder(spec["file"], spec.get("decoder")),
+            description=spec.get("description", ""),
+            modality=spec.get("modality", "regional functional activation"),
+            anchor=cls.extract_anchor(spec),
+            datasets=cls.extract_datasets(spec),
+            id=spec.get("@id", None),
+            prerelease=spec.get("prerelease", False),
+        )
+
+    @classmethod
     @build_type("siibra/feature/fingerprint/celldensity/v0.1")
     def build_cell_density_fingerprint(cls, spec):
         return layerwise_cell_density.LayerwiseCellDensity(
@@ -771,6 +786,32 @@ class Factory:
         if not (spec.get("region") or spec.get("location")):
             raise ValueError("A tracer distribution spec needs its injection site as a 'region' or 'location'.")
         return cls._build_point_distributions(spec, point_distribution.TracerDistribution)
+
+    @build_type("siibra/feature/streamlinefiberbundles/v0.2")
+    def build_streamline_fiber_bundles(cls, spec):
+        # Anchored to species only: such features are found by querying their
+        # space, and filtered by region through BundleFilterQuery.
+        if "species" in spec:
+            species = Species.decode(spec["species"])
+        elif "ebrains" in spec:
+            species = Species.decode(spec["ebrains"])
+        else:
+            species = space.Space.get_instance(spec["space"]["@id"]).species
+        src = spec["file"]
+        decoder = find_suitable_decoder(src)
+        loader = FileLoader(src, func=decoder) if path.exists(src) else HttpRequest(src, func=decoder)
+        return connectivity.StreamlineFiberBundles(
+            modality=spec["modality"],
+            space_spec=spec["space"],
+            loader=loader,
+            anchor=anchor.AnatomicalAnchor(species=species),
+            name=spec.get("name", ""),
+            description=spec.get("description", ""),
+            datasets=cls.extract_datasets(spec),
+            id=spec.get("@id"),
+            prerelease=spec.get("prerelease", False),
+        )
+
 
     @classmethod
     def from_json(cls, spec: dict):
