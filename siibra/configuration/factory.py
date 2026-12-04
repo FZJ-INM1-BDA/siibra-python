@@ -16,7 +16,7 @@
 from os import path
 import json
 from typing import List, Dict, Callable, NamedTuple, Optional
-from functools import wraps
+from functools import partial, wraps
 
 import numpy as np
 
@@ -29,6 +29,7 @@ from ..features.tabular import (
     cell_density_profile,
     layerwise_cell_density,
     regional_timeseries_activity,
+    point_distribution,
     regional_functional_activation,
 )
 from ..features.image import image, sections, volume_of_interest
@@ -716,6 +717,76 @@ class Factory:
         ]
 
     @classmethod
+    def _build_point_distributions(cls, spec, feature_cls) -> List["point_distribution.PointDistribution"]:
+        """
+        One feature per file of the spec, each with a loader of exactly that
+        file. The key of the file in `files` is the feature's sample.
+        """
+        if "space" not in spec:
+            raise ValueError("A point distribution spec needs the reference space of its points in 'space'.")
+        volume_builders = cls._extract_point_distribution_volumes(spec)
+        # one anchor and one list of datasets for all features of the spec;
+        # the anchor's space is the space of the points
+        common = {
+            "anchor": cls.extract_anchor(spec, space=spec["space"]["@id"]),
+            "affine": (spec.get("transform") or {}).get("affine"),
+            "modality": spec.get("modality"),
+            "description": spec.get("description", ""),
+            "datasets": cls.extract_datasets(spec),
+            "prerelease": spec.get("prerelease", False),
+        }
+        return [
+            feature_cls(
+                **common,
+                sample=entry.key,
+                loader=entry.connector.get_loader(entry.filename, decode_func=entry.decode_func),
+                id=entry.id,
+                volumes=volume_builders.get(entry.key),
+            )
+            for entry in cls.expand_files(spec)
+        ]
+
+    @classmethod
+    def _extract_point_distribution_volumes(cls, spec) -> Dict[str, Dict[str, Callable]]:
+        """
+        For each sample with volumes, a function per volume name that builds
+        the volume in the spec's space, given the volume's full name.
+        """
+        volumes = spec.get("volumes") or {}
+        unknown = set(volumes) - set(spec.get("files", {}))
+        if unknown:
+            raise ValueError(f"'volumes' has samples that are not in 'files': {sorted(unknown)}")
+        builders = {}
+        for sample, volume_specs in volumes.items():
+            names = [volume_spec.get("name") for volume_spec in volume_specs]
+            if not all(names) or len(set(names)) != len(names):
+                raise ValueError(f"The volumes of sample '{sample}' need unique names, not {names}.")
+            if any("space" in volume_spec for volume_spec in volume_specs):
+                raise ValueError(
+                    f"The volumes of sample '{sample}' are in the space of the points; they take no 'space'."
+                )
+            builders[sample] = {
+                volume_spec["name"]: partial(cls._build_named_volume, {**volume_spec, "space": spec["space"]})
+                for volume_spec in volume_specs
+            }
+        return builders
+
+    @classmethod
+    def _build_named_volume(cls, spec, name: str) -> "volume.Volume":
+        return cls.build_volume({**spec, "name": name})
+
+    @classmethod
+    @build_type("siibra/feature/point_distribution/cell_distribution/v0.1")
+    def build_cell_distribution(cls, spec):
+        return cls._build_point_distributions(spec, point_distribution.CellDistribution)
+
+    @classmethod
+    @build_type("siibra/feature/point_distribution/tracer_distribution/v0.1")
+    def build_tracer_distribution(cls, spec):
+        if not (spec.get("region") or spec.get("location")):
+            raise ValueError("A tracer distribution spec needs its injection site as a 'region' or 'location'.")
+        return cls._build_point_distributions(spec, point_distribution.TracerDistribution)
+
     @build_type("siibra/feature/streamlinefiberbundles/v0.2")
     def build_streamline_fiber_bundles(cls, spec):
         # Anchored to species only: such features are found by querying their
@@ -740,6 +811,7 @@ class Factory:
             id=spec.get("@id"),
             prerelease=spec.get("prerelease", False),
         )
+
 
     @classmethod
     def from_json(cls, spec: dict):

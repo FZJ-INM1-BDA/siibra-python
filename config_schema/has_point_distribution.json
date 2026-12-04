@@ -1,0 +1,128 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema",
+    "description": "One point distribution per entry of 'files': a sample and the path of its table of x, y and z coordinates.",
+    "allOf": [{
+        "$ref": "/config_schema/has_ebrainsrefs.json"
+    }],
+    "properties": {
+        "@id": {
+            "type": "string"
+        },
+        "modality": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "prerelease": {
+            "type": "boolean"
+        },
+        "species": {
+            "type": "string"
+        },
+        "region": {
+            "type": "string"
+        },
+        "parcellation": {
+            "$ref": "/config_schema/at_id.json"
+        },
+        "location": {
+            "description": "A location the points are anchored to, e.g. the injection site of a tracer.",
+            "type": "object",
+            "properties": {
+                "@type": {
+                    "type": "string"
+                }
+            },
+            "required": ["@type"]
+        },
+        "space": {
+            "description": "The reference space of the points, which anchors them; a region or parcellation is optional.",
+            "$ref": "/config_schema/at_id.json"
+        },
+        "repository": {
+            "anyOf": [{
+                "$ref": "/config_schema/siibra/repository/dataproxy/v1.0.0.json"
+            }, {
+                "$ref": "/config_schema/siibra/repository/localfolder/v1.0.0.json"
+            }]
+        },
+        "files": {
+            "description": "Keyed by sample, e.g. a subject or a patch; each file becomes one feature of that sample.",
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+                "minLength": 1
+            },
+            "additionalProperties": {
+                "description": "A plain path relative to the repository.",
+                "type": "string",
+                "pattern": "^(?![a-z]+://)[^/]"
+            }
+        },
+        "decoder": {
+            "description": "Keyword arguments for pandas.read_csv. The table needs x, y and z columns.",
+            "type": "object",
+            "properties": {
+                "@type": {
+                    "const": "siibra/decoder/csv"
+                }
+            },
+            "required": ["@type"]
+        },
+        "volumes": {
+            "description": "Images the points of a sample were obtained from, by sample as in 'files'. They are registered to the space of the points, which they take from the spec, so they have no 'space' of their own.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "@type": {
+                            "const": "siibra/volume/v0.0.1"
+                        },
+                        "name": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "providers": {
+                            "type": "object",
+                            "minProperties": 1
+                        }
+                    },
+                    "required": ["@type", "name", "providers"],
+                    "not": {
+                        "required": ["space"]
+                    }
+                }
+            }
+        },
+        "transform": {
+            "type": "object",
+            "properties": {
+                "affine": {
+                    "description": "Maps the stored coordinates to millimetres in the reference space.",
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                        "type": "array",
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "items": {
+                            "type": "number"
+                        }
+                    }
+                }
+            },
+            "additionalProperties": false
+        }
+    },
+    "required": [
+        "@type",
+        "repository",
+        "files",
+        "space"
+    ]
+}

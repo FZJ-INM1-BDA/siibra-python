@@ -30,6 +30,7 @@ def __dir__():
         "StreamlineCounts",
         "StreamlineLengths",
         "TracingConnectivity",
+        "AnatomoFunctionalConnectivity"
         "AnatomoFunctionalConnectivity",
         "StreamlineFiberBundles",
     ]
