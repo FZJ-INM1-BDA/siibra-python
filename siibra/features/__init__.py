@@ -18,7 +18,7 @@ from typing import Union
 from functools import partial
 
 from . import (
-    connectivity,
+    connectivity_features,
     tabular,
     image,
     dataset,

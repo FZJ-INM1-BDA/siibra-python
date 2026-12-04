@@ -21,7 +21,7 @@ from functools import partial, wraps
 import numpy as np
 
 from ..commons import logger, Species
-from ..features import anchor, connectivity
+from ..features import anchor, connectivity_features
 from ..features.tabular import (
     tabular,
     receptor_density_profile,
@@ -649,7 +649,7 @@ class Factory:
     def build_connectivity_matrix(cls, spec):
         modality = spec["modality"]
         try:
-            conn_cls = getattr(connectivity, modality)
+            conn_cls = getattr(connectivity_features, modality)
         except Exception:
             raise ValueError(
                 f"No method for building connectivity matrix of type {modality}."
@@ -800,7 +800,7 @@ class Factory:
         src = spec["file"]
         decoder = find_suitable_decoder(src)
         loader = FileLoader(src, func=decoder) if path.exists(src) else HttpRequest(src, func=decoder)
-        return connectivity.StreamlineFiberBundles(
+        return connectivity_features.StreamlineFiberBundles(
             modality=spec["modality"],
             space_spec=spec["space"],
             loader=loader,

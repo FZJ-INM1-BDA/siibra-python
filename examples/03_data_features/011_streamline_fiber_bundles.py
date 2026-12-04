@@ -33,13 +33,12 @@ Python >= 3.11.
 import siibra
 import numpy as np
 import matplotlib.pyplot as plt
-from siibra.features.connectivity import StreamlineFiberBundles
 # sphinx_gallery_thumbnail_number = 1
 
 # %%
 # Whole tractograms are found by querying their space.
 mni152 = siibra.get_space("mni152")
-tractograms = siibra.features.get(mni152, StreamlineFiberBundles)
+tractograms = siibra.features.get(mni152, "StreamlineFiberBundles")
 for tractogram in tractograms:
     print(tractogram.name)
 
@@ -68,7 +67,7 @@ print(tractogram.streamlines[0][:3])
 # terminating in that region, anchored to it. These features know their
 # bundles without loading the TRX file.
 hoc1_left = siibra.get_region("julich 3.1", "hOc1 left")
-for feature in siibra.features.get(hoc1_left, StreamlineFiberBundles):
+for feature in siibra.features.get(hoc1_left, "StreamlineFiberBundles"):
     print(feature.name, "-", len(feature.bundles), "bundles")
     print("  anchored to:", feature.anchor.regions)
 
@@ -78,14 +77,14 @@ for feature in siibra.features.get(hoc1_left, StreamlineFiberBundles):
 # bundles terminating in any of its regions.
 hoc1 = siibra.get_region("julich 3.1", "hOc1")
 print("Leaves:", [leaf.name for leaf in hoc1.leaves])
-for feature in siibra.features.get(hoc1, StreamlineFiberBundles):
+for feature in siibra.features.get(hoc1, "StreamlineFiberBundles"):
     print(feature.name, "-", len(feature.bundles), "bundles")
 
 # %%
 # Fetching a filtered feature loads its bundles from the same memory-mapped
 # file. We plot an axial projection of some streamlines of each bundle
 # terminating in hOc1 left.
-hoc1_left_bundles = siibra.features.get(hoc1_left, StreamlineFiberBundles)[0]
+hoc1_left_bundles = siibra.features.get(hoc1_left, "StreamlineFiberBundles")[0]
 trx = hoc1_left_bundles.fetch()
 
 fig, ax = plt.subplots(figsize=(7, 7))
