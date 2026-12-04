@@ -53,6 +53,7 @@ class RegionalConnectivity(Feature, Compoundable):
         feature: str = None,
         id: str = None,
         prerelease: bool = False,
+        group_level: bool = False,
     ):
         """
         Construct a parcellation-averaged connectivity matrix.
@@ -79,6 +80,11 @@ class RegionalConnectivity(Feature, Compoundable):
             textual description of this connectivity matrix.
         datasets : list[Dataset]
             list of datasets corresponding to this feature.
+        group_level: bool, default: False
+            True if the matrix aggregates a group of subjects, e.g. the
+            mean of an age group; `subject` then names the group. Compounds
+            of group-level matrices are not averaged, since groups may
+            overlap.
         """
         Feature.__init__(
             self,
@@ -100,11 +106,15 @@ class RegionalConnectivity(Feature, Compoundable):
         self._matrix = None
         self._subject = subject
         self._feature = feature
+        self._group_level = group_level
         self._matrix_std = None  # only used for compound feature
 
     @property
     def subject(self):
-        """Returns the subject identifiers for which the matrix represents."""
+        """
+        Returns the subject identifiers for which the matrix represents. For
+        group-level matrices, this is the name of the group.
+        """
         return self._subject
 
     @property
@@ -139,6 +149,13 @@ class RegionalConnectivity(Feature, Compoundable):
         anchor: _anchor.AnatomicalAnchor,
     ):
         assert len({f.cohort for f in elements}) == 1
+        groups = [f.subject for f in elements if f._group_level]
+        if groups:
+            raise ValueError(
+                "Group-level connectivity matrices are not averaged, since the "
+                f"groups may overlap: {', '.join(groups)}. Use the elements of "
+                "the compound instead."
+            )
         merged = cls(
             cohort=elements[0].cohort,
             regions=elements[0].regions,
@@ -347,6 +364,11 @@ class RegionalConnectivity(Feature, Compoundable):
         kwargs["kind"] = kwargs.get("kind", "barh")
         if backend == "matplotlib":
             kwargs["logy"] = kwargs.get("logy", logscale)
+            if "color" not in kwargs:
+                kwargs["color"] = [
+                    tuple(ch / 255 for ch in rgb)
+                    for _, rgb in self._profile_colors(profile, "jet", backend)
+                ]
             return profile.plot(*args, backend=backend, **kwargs)
         elif backend == "plotly":
             kwargs.update({
@@ -377,15 +399,19 @@ class RegionalConnectivity(Feature, Compoundable):
         min_connectivity: float = 0,
         max_rows: int = None,
         direction: Literal['column', 'row'] = 'column',
-        colorgradient: str = "jet"
+        colorgradient: str = "jet",
+        backend: Literal['plotly', 'matplotlib'] = "plotly",
     ) -> Iterator[Tuple[_region.Region, Tuple[int, int, int]]]:
         """
         Extract the colorscale corresponding to the regional profile from the
         matrix sorted by the values. See `get_profile` for further details.
 
+        The scale is anchored at 0 for non-negative profiles and extends
+        down to the minimum when there are negative values.
+
         Note:
         -----
-        Requires `plotly`.
+        Requires `plotly` or `matplotlib`, depending on `backend`.
 
         Parameters
         ----------
@@ -398,25 +424,43 @@ class RegionalConnectivity(Feature, Compoundable):
             Choose the direction of profile extraction particularly for
             non-symmetric matrices. ('column' or 'row')
         colorgradient: str, default: 'jet'
-            The gradient used to extract colorscale.
+            The gradient used to extract colorscale: a plotly colorscale name
+            for backend 'plotly', a matplotlib colormap name for backend
+            'matplotlib'.
+        backend: str, default: 'plotly'
+            'plotly' or 'matplotlib', the library providing `colorgradient`.
         Returns
         -------
         Iterator[Tuple[_region.Region, Tuple[int, int, int]]]
             Color values are in RGB 255.
         """
-        from plotly.colors import sample_colorscale
         profile = self.get_profile(region, min_connectivity, max_rows, direction)
+        return self._profile_colors(profile, colorgradient, backend)
+
+    @staticmethod
+    def _profile_colors(
+        profile: Tabular, colorgradient: str, backend: str
+    ) -> Iterator[Tuple[_region.Region, Tuple[int, int, int]]]:
+        """Colors of the rows of a profile from `get_profile`, see `get_profile_colorscale`."""
+        if backend not in ("plotly", "matplotlib"):
+            raise ValueError(f"Unknown backend '{backend}'. Use 'plotly' or 'matplotlib'.")
+        values = profile.data["mean"].to_numpy(dtype=float)
+        if len(values) == 0:
+            return zip([], [])
         # Anchor the scale at 0 so non-negative data maps exactly as before;
         # only extend below 0 when there are negative values.
-        low = min(profile.data.min(), 0.0)
-        span = profile.data.max() - low
-        normalized = (profile.data - low) / span if span > 0 else profile.data * 0.0
-        colors = sample_colorscale(
-            colorgradient, normalized.tolist(), colortype="tuple"
-        )
+        low = min(values.min(), 0.0)
+        span = values.max() - low
+        normalized = (values - low) / span if span > 0 else np.zeros_like(values)
+        if backend == "plotly":
+            from plotly.colors import sample_colorscale
+            colors = sample_colorscale(colorgradient, normalized.tolist(), colortype="tuple")
+        else:
+            from matplotlib import colormaps
+            colors = [rgba[:3] for rgba in colormaps[colorgradient](normalized)]
         return zip(
             profile.data.index.values,
-            [tuple(round(ch * 255) for ch in rgb) for rgb in colors],
+            [tuple(int(round(ch * 255)) for ch in rgb) for rgb in colors],
         )
 
     def __len__(self):

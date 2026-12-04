@@ -667,14 +667,22 @@ class Factory:
         paradigm = spec.get("paradigm")
         if paradigm:
             kwargs["paradigm"] = paradigm
+        # The keys of `files` name subjects, features, or groups of subjects.
+        # A group is stored as the subject, marked as group-level so that
+        # compounds of groups are not averaged.
         files_indexed_by = spec.get("files_indexed_by", "subject")
-        assert files_indexed_by in ["subject", "feature"]
+        if files_indexed_by not in ("subject", "feature", "group"):
+            raise ValueError(
+                f"files_indexed_by must be 'subject', 'feature' or 'group', not '{files_indexed_by}'."
+            )
+        indexed_by_feature = files_indexed_by == "feature"
         return [
             conn_cls(
                 **kwargs,
                 filename=entry.filename,
-                subject=entry.key if files_indexed_by == "subject" else "average",
-                feature=entry.key if files_indexed_by == "feature" else None,
+                subject="average" if indexed_by_feature else entry.key,
+                feature=entry.key if indexed_by_feature else None,
+                group_level=files_indexed_by == "group",
                 connector=entry.connector,
                 decode_func=entry.decode_func,
                 id=entry.id,
