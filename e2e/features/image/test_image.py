@@ -33,7 +33,7 @@ def test_images_datasets_names():
 
 query_and_results = [
     (siibra.spaces["bigbrain"], "CellbodyStainedSection", 145),
-    (siibra.spaces["bigbrain"], "volume", 12),
+    (siibra.spaces["bigbrain"], "volume", 15),
     (siibra.spaces["bigbrain"], "CellBodyStainedVolumeOfInterest", 2),
     (siibra.spaces["mni152"], "volume", 11),
     (siibra.spaces["colin27"], "volume", 0),
