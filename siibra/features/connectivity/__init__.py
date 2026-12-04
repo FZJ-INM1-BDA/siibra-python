@@ -22,6 +22,7 @@ from .streamline_counts import StreamlineCounts
 from .streamline_lengths import StreamlineLengths
 from .tracing_connectivity import TracingConnectivity
 from .streamline_fiber_bundles import StreamlineFiberBundles
+from ..tabular import TracerDistribution
 
 
 def __dir__():
@@ -30,7 +31,7 @@ def __dir__():
         "StreamlineCounts",
         "StreamlineLengths",
         "TracingConnectivity",
-        "AnatomoFunctionalConnectivity"
+        "TracerDistribution",
         "AnatomoFunctionalConnectivity",
         "StreamlineFiberBundles",
     ]
