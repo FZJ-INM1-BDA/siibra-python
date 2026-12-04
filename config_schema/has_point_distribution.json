@@ -1,6 +1,6 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema",
-    "description": "One point distribution per entry of 'files': a subject and the path of its table of x, y and z coordinates.",
+    "description": "One point distribution per entry of 'files': a sample and the path of its table of x, y and z coordinates.",
     "allOf": [{
         "$ref": "/config_schema/has_ebrainsrefs.json"
     }],
@@ -48,8 +48,12 @@
             }]
         },
         "files": {
+            "description": "Keyed by sample, e.g. a subject or a patch; each file becomes one feature of that sample.",
             "type": "object",
             "minProperties": 1,
+            "propertyNames": {
+                "minLength": 1
+            },
             "additionalProperties": {
                 "description": "A plain path relative to the repository.",
                 "type": "string",

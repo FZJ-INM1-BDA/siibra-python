@@ -69,10 +69,15 @@ def test_one_feature_per_file(repo):
     assert features[0].anchor is features[1].anchor
 
 
-def test_key_attribute_gets_the_key_of_each_file(repo):
-    built = Factory._build_point_distributions(make_spec(repo), lambda **kwargs: kwargs, key_attribute="subject")
-    assert [kwargs["subject"] for kwargs in built] == ["1", "2"]
-    assert "subject" not in Factory._build_point_distributions(make_spec(repo), lambda **kwargs: kwargs)[0]
+def test_the_key_of_each_file_is_its_sample(repo):
+    features = build(make_spec(repo))
+    assert [f.sample for f in features] == ["1", "2"]
+
+
+@pytest.mark.parametrize("sample", [None, ""])
+def test_a_sample_is_required(sample):
+    with pytest.raises(ValueError, match="needs a sample"):
+        PointDistribution(sample=sample, anchor=None, loader=object())
 
 
 def test_nothing_is_read_before_the_data_is_accessed(repo):
@@ -183,7 +188,7 @@ def test_spec_is_not_mutated(repo):
 def test_modality_prerelease_and_name_come_from_spec(repo):
     feature = build(make_spec(repo, modality="parvalbumin-positive cells", prerelease=True))[0]
     assert feature.modality == "parvalbumin-positive cells"
-    assert feature.name == "[PRERELEASE] Point Distribution"
+    assert feature.name == "[PRERELEASE] Point Distribution in Accessory olfactory bulb, sample: 1"
     assert build(make_spec(repo))[0].modality == "point distribution"
 
 

@@ -69,3 +69,10 @@ def test_an_injection_site_is_required(repo):
     del spec["region"]
     with pytest.raises(ValueError, match="injection site"):
         Factory.from_json(spec)
+
+
+def test_tracer_distributions_have_a_sample(repo):
+    spec = tracer_spec(repo, files={"M02_BDA": "sub-1_desc-aob.tsv"})
+    (feature,) = Factory.from_json(spec)
+    assert feature.sample == "M02_BDA"
+    assert feature.name == "Tracer Distribution in Accessory olfactory bulb, sample: M02_BDA"

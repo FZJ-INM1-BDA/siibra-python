@@ -18,26 +18,27 @@ def cell_spec(repo_folder, **overrides):
     return make_spec(repo_folder, **{"@type": CELL_TYPE, **overrides})
 
 
-def test_one_cell_distribution_per_subject(repo):
+def test_one_cell_distribution_per_sample(repo):
     features = Factory.from_json(cell_spec(repo))
     assert all(isinstance(f, CellDistribution) for f in features)
-    assert [f.subject for f in features] == ["1", "2"]
+    assert [f.sample for f in features] == ["1", "2"]
     assert features[0].modality == "cell distribution"
-    assert features[0].name == "Cell Distribution in Accessory olfactory bulb, subject: 1"
+    assert features[0].name == "Cell Distribution in Accessory olfactory bulb, sample: 1"
 
 
 def test_whole_brain_tables_need_no_region(repo):
     spec = cell_spec(repo)
     del spec["region"]
     features = Factory.from_json(spec)
-    assert [f.subject for f in features] == ["1", "2"]
-    assert features[0].name == "Cell Distribution, subject: 1"
+    assert [f.sample for f in features] == ["1", "2"]
+    assert features[0].name == "Cell Distribution, sample: 1"
 
 
-@pytest.mark.parametrize("subject", [None, ""])
-def test_a_subject_is_required(subject):
-    with pytest.raises(ValueError, match="needs a subject"):
-        CellDistribution(subject=subject, anchor=None, loader=object())
+def test_samples_may_be_patches(repo):
+    spec = cell_spec(repo, files={"sub-01_sample-s1036_chunk-01": "sub-1_desc-aob.tsv"})
+    (feature,) = Factory.from_json(spec)
+    assert feature.sample == "sub-01_sample-s1036_chunk-01"
+    assert feature.name == "Cell Distribution in Accessory olfactory bulb, sample: sub-01_sample-s1036_chunk-01"
 
 
 def test_cell_distributions_are_not_compounded(repo):

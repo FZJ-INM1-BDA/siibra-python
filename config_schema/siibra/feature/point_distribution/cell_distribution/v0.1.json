@@ -6,12 +6,6 @@
     "properties": {
         "@type": {
             "const": "siibra/feature/point_distribution/cell_distribution/v0.1"
-        },
-        "files": {
-            "description": "Keyed by subject: every cell distribution has one.",
-            "propertyNames": {
-                "minLength": 1
-            }
         }
     }
 }

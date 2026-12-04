@@ -702,13 +702,10 @@ class Factory:
         ]
 
     @classmethod
-    def _build_point_distributions(
-        cls, spec, feature_cls, key_attribute: str = None
-    ) -> List["point_distribution.PointDistribution"]:
+    def _build_point_distributions(cls, spec, feature_cls) -> List["point_distribution.PointDistribution"]:
         """
         One feature per file of the spec, each with a loader of exactly that
-        file. If given, `key_attribute` names the keyword argument that gets
-        the key of the file in `files`, e.g. "subject".
+        file. The key of the file in `files` is the feature's sample.
         """
         if "space" not in spec:
             raise ValueError("A point distribution spec needs the reference space of its points in 'space'.")
@@ -725,7 +722,7 @@ class Factory:
         return [
             feature_cls(
                 **common,
-                **({key_attribute: entry.key} if key_attribute else {}),
+                sample=entry.key,
                 loader=entry.connector.get_loader(entry.filename, decode_func=entry.decode_func),
                 id=entry.id,
             )
@@ -735,10 +732,7 @@ class Factory:
     @classmethod
     @build_type("siibra/feature/point_distribution/cell_distribution/v0.1")
     def build_cell_distribution(cls, spec):
-        # the files of a cell distribution spec are keyed by subject
-        return cls._build_point_distributions(
-            spec, point_distribution.CellDistribution, key_attribute="subject"
-        )
+        return cls._build_point_distributions(spec, point_distribution.CellDistribution)
 
     @classmethod
     @build_type("siibra/feature/point_distribution/tracer_distribution/v0.1")

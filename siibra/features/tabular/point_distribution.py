@@ -34,7 +34,11 @@ if TYPE_CHECKING:
 
 class PointDistribution(tabular.Tabular):
     """
-    Coordinates of observations in a reference space.
+    Coordinates of observations of one sample in a reference space.
+
+    The sample names where the points come from: e.g. a subject's brain, a
+    patch of a section, or a tracer experiment. It is the key of the file in
+    the configuration, and part of the name of the feature.
 
     The anchor gives the reference space, and may add a region or location.
     Space queries find every point distribution in their space; region and
@@ -55,6 +59,7 @@ class PointDistribution(tabular.Tabular):
 
     def __init__(
         self,
+        sample: str,
         anchor: "AnatomicalAnchor",
         loader: HttpRequest,
         affine: Union[np.ndarray, List[List[float]]] = None,
@@ -67,6 +72,9 @@ class PointDistribution(tabular.Tabular):
         """
         Parameters
         ----------
+        sample : str
+            Identifier of the sample the points come from, e.g.
+            "sub-01_sample-s1036_chunk-01".
         anchor : AnatomicalAnchor
             Its space is the reference space of the coordinates, after the
             affine is applied.
@@ -85,6 +93,8 @@ class PointDistribution(tabular.Tabular):
         id : str, optional
         prerelease : bool, default: False
         """
+        if sample is None or str(sample) == "":
+            raise ValueError(f"A {self.__class__.__name__} needs a sample.")
         tabular.Tabular.__init__(
             self,
             description=description,
@@ -101,6 +111,12 @@ class PointDistribution(tabular.Tabular):
                 raise ValueError(f"The affine must be a 4x4 matrix, not {affine.shape}.")
         self._loader = loader
         self._affine = affine
+        self.sample = str(sample)
+
+    @property
+    def name(self) -> str:
+        where = f" in {self.anchor._regionspec}" if self.anchor._regionspec else ""
+        return f"{super().name}{where}, sample: {self.sample}"
 
     @property
     def space(self) -> "Space":
@@ -147,36 +163,17 @@ class CellDistribution(
     category="cellular",
 ):
     """
-    Positions of cells of one subject, within one region or across a larger
-    extent such as the whole brain.
+    Positions of cells of one sample, e.g. a subject's brain or a patch of a
+    section, within one region or across a larger extent such as the whole
+    brain.
 
-    Every cell distribution has a subject. Like all point distributions, it
-    is anchored to its space and, if it has one, its region: a region query
-    finds the cells of matching regions, a space query all cells in that
-    space. Cell distributions are not compounded; each subject and region is
-    a feature of its own.
+    Like all point distributions, it is anchored to its space and, if it has
+    one, its region: a region query finds the cells of matching regions, a
+    space query all cells in that space. Cell distributions are not
+    compounded; each sample and region is a feature of its own.
     """
 
     _default_modality = "cell distribution"
-
-    def __init__(self, subject: str, **kwargs):
-        """
-        Parameters
-        ----------
-        subject : str
-            Identifier of the subject the cells belong to.
-        **kwargs
-            See PointDistribution.
-        """
-        if subject is None or str(subject) == "":
-            raise ValueError("A cell distribution needs a subject.")
-        PointDistribution.__init__(self, **kwargs)
-        self.subject = str(subject)
-
-    @property
-    def name(self) -> str:
-        where = f" in {self.anchor._regionspec}" if self.anchor._regionspec else ""
-        return f"{super().name}{where}, subject: {self.subject}"
 
 
 @dataclass(frozen=True)
@@ -199,7 +196,7 @@ class TracerDistribution(
     category="connectivity",
 ):
     """
-    Positions of tracer labels of one experiment.
+    Positions of tracer labels of one sample, i.e. one experiment.
 
     Besides its space, the anchor of a tracer distribution is its injection
     site, not where its labels are: a query for a region finds the

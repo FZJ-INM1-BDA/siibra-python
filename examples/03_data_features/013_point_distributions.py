@@ -72,9 +72,10 @@ def plot_on_template(kde, space, title):
 
 
 # %%
-# Every cell distribution belongs to one subject. Datasets that are stored per
-# region give one cell distribution per subject and region. Here, we look at
-# the accessory olfactory bulb of the Allen Mouse Common Coordinate Framework.
+# Every cell distribution belongs to one sample, here the brain of one mouse.
+# Datasets that are stored per region give one cell distribution per sample
+# and region. Here, we look at the accessory olfactory bulb of the Allen Mouse
+# Common Coordinate Framework.
 allen = siibra.parcellations.get("Allen Mouse Common Coordinate Framework v3 2017")
 ccf = siibra.spaces.get("Allen Mouse Common Coordinate Framework v3")
 aob = allen.get_region("Accessory olfactory bulb")
@@ -83,12 +84,12 @@ for cell_distribution in cell_distributions:
     print(cell_distribution.name, "|", cell_distribution.modality)
 
 # %%
-# We select the cell distribution of subject 81264. Its data has one row per
+# We select the cell distribution of mouse 81264. Its data has one row per
 # cell.
 cell_distribution_81264 = next(
     cell_distribution
     for cell_distribution in cell_distributions
-    if cell_distribution.subject == "81264"
+    if cell_distribution.sample == "81264"
 )
 cell_distribution_81264.data.head()
 
@@ -105,30 +106,30 @@ figure = go.Figure([
     go.Scatter3d(
         x=cells["x"], y=cells["y"], z=cells["z"],
         mode="markers", marker={"size": 2, "color": "crimson"},
-        name=f"subject {cell_distribution_81264.subject}",
+        name=f"sample {cell_distribution_81264.sample}",
     ),
 ])
 figure.update_layout(scene_aspectmode="data", title=cell_distribution_81264.name)
 figure.show()
 
 # %%
-# The averaged KDE of all subjects' cells, on the Allen mouse brain template.
+# The averaged KDE of the cells of all mice, on the Allen mouse brain template.
 plot_on_template(
     mean_kde(cell_distributions, voxel_mm=0.1),
     ccf,
-    title=f"Cells in {aob.name}, mean of {len(cell_distributions)} subjects",
+    title=f"Cells in {aob.name}, mean of {len(cell_distributions)} mice",
 )
 
 # %%
 # Point distributions are also anchored to their reference space, so a space
 # query finds all of them in that space, including whole-brain tables that
 # have no region. Reading them all would download every file, so we only
-# count them per subject here.
+# count them per sample here.
 cell_distributions_in_ccf = siibra.features.get(ccf, siibra.features.cellular.CellDistribution)
 overview = pd.DataFrame(
-    {"subject": [cell_distribution.subject for cell_distribution in cell_distributions_in_ccf]}
+    {"sample": [cell_distribution.sample for cell_distribution in cell_distributions_in_ccf]}
 )
-overview.groupby("subject").size()
+overview.groupby("sample").size()
 
 # %%
 # Tracer distributions are features of single experiments. They are anchored
