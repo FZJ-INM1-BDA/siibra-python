@@ -19,3 +19,4 @@ from .bigbrain import LayerwiseBigBrainIntensityQuery, BigBrainProfileQuery
 from .ebrains import EbrainsFeatureQuery
 from .local_field_potential import LFPQuery, RegionalLFPQuery
 from .macaque_receptors import MacaqueReceptorFingerprintQuery
+from .streamline_bundles import BundleFilterQuery
