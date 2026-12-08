@@ -2,12 +2,29 @@
     "$schema": "http://json-schema.org/draft-07/schema",
     "allOf": [{
         "$ref": "/config_schema/has_ebrainsrefs.json"
-    },{
-        "$ref": "/config_schema/has_zipped_csv.json"
     }],
     "properties": {
         "@type": {
             "const": "siibra/feature/connectivitymatrix/v0.2"
+        },
+        "decoder": {
+            "$ref": "/config_schema/siibra/decoder/csv.json"
+        },
+        "files": {
+            "type": "object",
+            "patternProperties": {
+                ".+": {
+                    "type": "string",
+                    "format": "uri-reference"
+                }
+            }
+        },
+        "repository": {
+            "anyOf": [{
+                "$ref": "/config_schema/siibra/repository/zippedfile/v1.0.0.json"
+            }, {
+                "$ref": "/config_schema/siibra/repository/dataproxy/v1.0.0.json"
+            }]
         },
         "modality": {
             "$ref": "#/definitions/connectivityModalities"
