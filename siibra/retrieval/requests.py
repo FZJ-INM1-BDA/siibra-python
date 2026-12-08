@@ -91,7 +91,6 @@ DECODERS = {
     ".csv": lambda b: pd.read_csv(BytesIO(b)),
     ".tsv": lambda b: pd.read_csv(BytesIO(b), delimiter="\t").dropna(axis=0, how="all"),
     ".txt": lambda b: pd.read_csv(BytesIO(b), delimiter=" ", header=None),
-    ".zip": lambda b: ZipFile(BytesIO(b)),
     ".png": lambda b: skimage_io.imread(BytesIO(b)),
     ".npy": lambda b: np.load(BytesIO(b)),
     ".annot": lambda b: read_as_bytesio(freesurfer.read_annot, '.annot', BytesIO(b)),
@@ -289,19 +288,19 @@ class ZipfileRequest(HttpRequest):
 
     def get(self):
         self._retrieve()
-        zipfile = ZipFile(self.cachefile)
-        filenames = zipfile.namelist()
-        matches = [fn for fn in filenames if fn.endswith(self.filename)]
-        if len(matches) == 0:
-            raise RuntimeError(
-                f"Requested filename {self.filename} not found in archive at {self.url}"
-            )
-        if len(matches) > 1:
-            raise RuntimeError(
-                f'Requested filename {self.filename} was not unique in archive at {self.url}. Candidates were: {", ".join(matches)}'
-            )
-        with zipfile.open(matches[0]) as f:
-            data = f.read()
+        with ZipFile(self.cachefile) as zipfile:
+            filenames = zipfile.namelist()
+            matches = [fn for fn in filenames if fn.endswith(self.filename)]
+            if len(matches) == 0:
+                raise RuntimeError(
+                    f"Requested filename {self.filename} not found in archive at {self.url}"
+                )
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f'Requested filename {self.filename} was not unique in archive at {self.url}. Candidates were: {", ".join(matches)}'
+                )
+            with zipfile.open(matches[0]) as f:
+                data = f.read()
         return data if self.func is None else self.func(data)
 
 

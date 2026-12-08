@@ -83,8 +83,9 @@ class MarmosetCalbindinDensityProfile(
 
             @property
             def data(self):
-                container = ZipFile(self.zipfile)
-                df = self.func(container.open(self.filename).read())
+                with ZipFile(self.zipfile) as container:
+                    content = container.read(self.filename)
+                df = self.func(content)
                 if self.meta is not None:
                     df = DFWithMeta(df)
                     df.meta = self.meta
