@@ -490,7 +490,7 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
                 if (maptype == MapType.STATISTICAL) and (threshold is not None):
                     logger.info(f"Thresholding statistical map at {threshold}")
                     result = Nifti1Image(
-                        (result.get_fdata() > threshold).astype('uint8'),
+                        (np.asanyarray(result.dataobj) > threshold).astype('uint8'),
                         result.affine
                     )
                 break
@@ -516,8 +516,9 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
                                 "and the aggregated subtree mask is not supported. "
                                 f"Try fetching masks of the children: {self.children}"
                             )
-                        updates = mask.get_fdata() > dataobj
-                        dataobj[updates] = mask.get_fdata()[updates]
+                        mask_arr = np.asanyarray(mask.dataobj)
+                        updates = mask_arr > dataobj
+                        dataobj[updates] = mask_arr[updates]
             if dataobj is not None:
                 result = Nifti1Image(dataobj, affine)
 
@@ -729,7 +730,7 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
         scale = affine_scaling(pimg.affine)
 
         # compute properties of labelled volume
-        A = np.asarray(pimg.get_fdata(), dtype=np.int32).squeeze()
+        A = np.asarray(np.asanyarray(pimg.dataobj), dtype=np.int32).squeeze()
         C = measure.label(A)
 
         # compute spatial properties of each connected component

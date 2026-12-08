@@ -425,7 +425,7 @@ class Map(concept.AtlasConcept, configuration_folder="maps"):
                         template,
                         interpolation='nearest'
                     )
-                    aggregated_volume[regionmap.get_fdata() > 0] = regionlabel
+                    aggregated_volume[np.asanyarray(regionmap.dataobj) > 0] = regionlabel
                 return Nifti1Image(aggregated_volume, affine=template.affine)
             else:
                 raise NoVolumeFound("Map provides no volumes.")
@@ -1119,7 +1119,7 @@ class Map(concept.AtlasConcept, configuration_folder="maps"):
                     queryimg_res = resample(queryimg, vol_img.affine, vol_img.shape)
                     for mode, maskimg in iter_func(queryimg_res):
                         vol_data = np.asanyarray(vol_img.dataobj)
-                        position = np.array(np.where(maskimg.get_fdata())).T.mean(0)
+                        position = np.array(np.where(np.asanyarray(maskimg.dataobj))).T.mean(0)
                         labels = {v.label for L in self._indices.values() for v in L if v.volume == vol}
                         for label in progress(
                             labels,

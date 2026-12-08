@@ -113,7 +113,7 @@ class NeuroglancerProvider(volume.VolumeProvider, srctype="neuroglancer/precompu
                 label = None
             if label is not None:
                 result = nib.Nifti1Image(
-                    (result.get_fdata() == label).astype('uint8'),
+                    (np.asanyarray(result.dataobj) == label).astype('uint8'),
                     result.affine
                 )
 
