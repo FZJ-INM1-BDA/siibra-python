@@ -18,7 +18,8 @@ from . import region
 from ..commons import logger, MapType, Species
 from ..volumes import parcellationmap
 
-from typing import Union, List, Dict
+from typing import Union, List
+from functools import lru_cache
 import re
 
 
@@ -67,8 +68,6 @@ class ParcellationVersion:
 
 
 class Parcellation(region.Region, configuration_folder="parcellations"):
-
-    _CACHED_REGION_SEARCHES: Dict[str, List[region.Region]] = {}
 
     def __init__(
         self,
@@ -197,7 +196,8 @@ class Parcellation(region.Region, configuration_folder="parcellations"):
         return candidates[0]
 
     @staticmethod
-    def find_regions(region_spec: str, parents_only=True):
+    @lru_cache(maxsize=128)
+    def find_regions(region_spec: str, parents_only: bool = True) -> List[region.Region]:
         """
         Find regions that match the given region specification in the subtree
         headed by each parcellation in the registry.
@@ -205,6 +205,9 @@ class Parcellation(region.Region, configuration_folder="parcellations"):
         ----
         Use Region.find() to search for a region in an instance of a
         parcellation.
+
+        The results of the last 128 searches are cached. The returned list is
+        shared with the cache and must not be modified.
 
         Parameters
         ----------
@@ -215,23 +218,21 @@ class Parcellation(region.Region, configuration_folder="parcellations"):
             If true, children of matched parents will not be returned
         Returns
         -------
-        List[Region]
+        List[region.Region]
             list of matching regions
         """
-        MEM = Parcellation._CACHED_REGION_SEARCHES
-        if region_spec not in MEM:
-            MEM[region_spec] = [
-                r
-                for p in Parcellation.registry()
-                for r in p.find(regionspec=region_spec)
-            ]
+        candidates = [
+            r
+            for p in Parcellation.registry()
+            for r in p.find(regionspec=region_spec)
+        ]
         if parents_only:
             return [
-                r for r in MEM[region_spec]
-                if (r.parent is None) or (r.parent not in MEM[region_spec])
+                r for r in candidates
+                if (r.parent is None) or (r.parent not in candidates)
             ]
         else:
-            return MEM[region_spec]
+            return candidates
 
     @property
     def is_newest_version(self):
