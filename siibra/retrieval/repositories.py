@@ -21,17 +21,20 @@ from .requests import (
     find_suitiable_decoder,
     DECODERS
 )
-from .cache import CACHE
+from .cache import CACHE, cache_user_fn
 
 from ..commons import logger, siibra_tqdm
 
 from abc import ABC, abstractmethod
 from urllib.parse import quote
 import pathlib
+import re
 import os
 from zipfile import ZipFile
 from typing import List
 import requests
+
+from ebrains_drive import BucketApiClient
 
 
 class RepositoryConnector(ABC):
@@ -341,6 +344,81 @@ class ZipfileConnector(RepositoryConnector):
 
     def __str__(self):
         return f"{self.__class__.__name__}: {self.zipfile}"
+
+
+class DataProxyConnector(RepositoryConnector):
+    _TRIM_START_PATTERN = re.compile(r"^\.\/")
+    _EXTRACT_BUCKETNAME = re.compile(r"https://data-proxy.ebrains.eu/api/v1/buckets/(?P<bucketname>[\w\-_]+)/?.*?$")
+    _EXTRACT_BUCKETNAME2 = re.compile(r"https://data-proxy.ebrains.eu/(?P<bucketname>[\w\-_]+)(/\?)?.*?$")
+    _EXTRACT_BUCKETNAME3 = re.compile(r"^(?P<bucketname>[\w\-_]+)$")
+
+    def __init__(self, bucketname: str, main_folder: str = ""):
+        _extracted_bucketname = None
+        matched = self._EXTRACT_BUCKETNAME.search(bucketname)
+        if matched:
+            _extracted_bucketname = matched.group('bucketname')
+        if not _extracted_bucketname:
+            matched = self._EXTRACT_BUCKETNAME2.search(bucketname)
+            if matched:
+                _extracted_bucketname = matched.group('bucketname')
+        if not _extracted_bucketname:
+            matched = self._EXTRACT_BUCKETNAME3.search(bucketname)
+            if matched:
+                _extracted_bucketname = matched.group('bucketname')
+
+        assert _extracted_bucketname is not None, f"bucketname {bucketname} cannot be properly parsed"
+
+        super().__init__(
+            base_url=f"https://data-proxy.ebrains.eu/api/v1/buckets/{_extracted_bucketname}"
+        )
+        self.bucketname = _extracted_bucketname
+        self.main_folder = main_folder
+        self._bucket_cached = None
+
+        # The bucket name is an argument only to be part of the cache key:
+        # listings of the same prefix in different buckets must not mix.
+        def ls(bucketname: str, prefix: str = ""):
+            return list(self._bucket.ls(prefix=prefix))
+
+        self._ls_cached = cache_user_fn(ls)
+
+    @property
+    def _bucket(self):
+        """The bucket, looked up on first use: only listing files needs it."""
+        if self._bucket_cached is None:
+            self._bucket_cached = BucketApiClient().buckets.get_bucket(self.bucketname)
+        return self._bucket_cached
+
+    def _ls(self, prefix: str):
+        return self._ls_cached(self.bucketname, prefix)
+
+    def search_files(self, folder: str = "", suffix: str = "", recursive: bool = False):
+        if recursive is False:
+            raise Exception("None recursive search file not yet implemented in dataproxy connector")
+
+        prefix = self._TRIM_START_PATTERN.sub("", self.main_folder + folder)
+        suffix = suffix or ""
+
+        return [
+            f.name
+            for f in self._ls(prefix=prefix)
+            if f.name.endswith(suffix)
+        ]
+
+    def _build_url(self, folder: str, filename: str):
+        if (
+            folder == ""
+            and pathlib.Path(self.main_folder) not in pathlib.Path(filename).parents
+        ):
+            folder = self.main_folder
+
+        folder = self._TRIM_START_PATTERN.sub("", folder)
+        filename = self._TRIM_START_PATTERN.sub("", filename)
+        path = ""
+        if folder:
+            path += quote(folder) + "/"
+        path += quote(filename)
+        return f"{self.base_url}/{path}"
 
 
 class OwncloudConnector(RepositoryConnector):
