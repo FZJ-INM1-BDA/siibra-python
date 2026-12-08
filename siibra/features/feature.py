@@ -422,7 +422,7 @@ class Feature:
             return list(ftypes)
 
     @classmethod
-    def livequery(cls, concept: Union[region.Region, parcellation.Parcellation, space.Space], **kwargs) -> List['Feature']:
+    def livequery(cls, concept: Union[region.Region, parcellation.Parcellation, space.Space], ignore_error: bool = False, **kwargs) -> List['Feature']:
         if not hasattr(cls, "_live_queries"):
             return []
 
@@ -434,16 +434,25 @@ class Feature:
                 f"Running live query for {QueryType.feature_type.__name__} "
                 f"objects linked to {str(concept)}{argstr}"
             )
-            q = QueryType(**kwargs)
-            features = [
-                Feature.wrap_livequery_feature(feat, Feature.serialize_query_context(feat, concept))
-                for feat in q.query(concept)
-            ]
+            try:
+                q = QueryType(**kwargs)
+                features = [
+                    Feature.wrap_livequery_feature(feat, Feature.serialize_query_context(feat, concept))
+                    for feat in q.query(concept)
+                ]
+            except Exception as e:
+                if not ignore_error:
+                    raise
+                logger.warning(
+                    f"Live query for {QueryType.feature_type.__name__} objects "
+                    f"linked to {str(concept)} failed, skipping. Reason: {e}"
+                )
+                continue
             live_instances.extend(features)
         return live_instances
 
     @classmethod
-    def match(cls, concept: Union[region.Region, parcellation.Parcellation, space.Space], feature_type: Union[str, Type['Feature'], list], **kwargs) -> List['Feature']:
+    def match(cls, concept: Union[region.Region, parcellation.Parcellation, space.Space], feature_type: Union[str, Type['Feature'], list], ignore_error: bool = False, **kwargs) -> List['Feature']:
         """
         Retrieve data features of the desired modality.
 
@@ -453,6 +462,10 @@ class Feature:
             An anatomical concept, typically a brain region or parcellation.
         modality: subclass of Feature
             specififies the type of features ("modality")
+        ignore_error: bool, default: False
+            If True, errors raised while matching an individual feature are
+            logged as a warning and the feature is skipped, rather than
+            aborting the whole query.
         """
         if isinstance(feature_type, list):
             # a list of feature types is given, collect match results on those
@@ -462,7 +475,8 @@ class Feature:
             )
             return list(dict.fromkeys(
                 sum((
-                    cls.match(concept, t, **kwargs) for t in feature_type
+                    cls.match(concept, t, ignore_error=ignore_error, **kwargs)
+                    for t in feature_type
                 ), [])
             ))
 
@@ -479,7 +493,7 @@ class Feature:
                 f"'{feature_type}' decoded as feature type/s: "
                 f"{[c.__name__ for c in ftype_candidates]}."
             )
-            return cls.match(concept, ftype_candidates, **kwargs)
+            return cls.match(concept, ftype_candidates, ignore_error=ignore_error, **kwargs)
 
         assert issubclass(feature_type, Feature)
 
@@ -496,13 +510,22 @@ class Feature:
             for instance in f_type.get_instances()
         ]
 
-        preconfigured_instances = [
-            f for f in siibra_tqdm(
-                instances, desc=msg, total=len(instances), disable=(not instances)
-            ) if f.matches(concept)
-        ]
+        preconfigured_instances = []
+        for f in siibra_tqdm(
+            instances, desc=msg, total=len(instances), disable=(not instances)
+        ):
+            try:
+                if f.matches(concept):
+                    preconfigured_instances.append(f)
+            except Exception as e:
+                if not ignore_error:
+                    raise
+                logger.warning(
+                    f"Could not match {f} to {concept}, skipping this feature. "
+                    f"Reason: {e}"
+                )
 
-        live_instances = feature_type.livequery(concept, **kwargs)
+        live_instances = feature_type.livequery(concept, ignore_error=ignore_error, **kwargs)
 
         return list(dict.fromkeys(preconfigured_instances + live_instances))
 
