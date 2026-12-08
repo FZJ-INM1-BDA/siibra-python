@@ -14,6 +14,7 @@
 # limitations under the License.
 """Maintaining and handling caching files on disk."""
 
+import errno
 import hashlib
 import os
 import shutil
@@ -41,18 +42,47 @@ from ..exceptions import WarmupRegException
 JOBLIB_FOLDERNAME = "joblib"
 
 
-def assert_folder(folder):
-    # make sure the folder exists and is writable, then return it.
-    # If it cannot be written, create and return
-    # a temporary folder.
+class CacheFolderError(OSError):
+    """The cache folder set with `SIIBRA_CACHEDIR` cannot be used."""
+
+
+def _make_writable_folder(folder: str) -> str:
+    """Create `folder` if needed and return it. Raises OSError if it cannot be written to."""
+    os.makedirs(folder, exist_ok=True)
+    if not os.access(folder, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), folder)
+    return folder
+
+
+def _user_cache_folder(value: str) -> str:
+    """
+    The cache folder set with `SIIBRA_CACHEDIR`, created if needed.
+
+    `~` is expanded, since files such as `.env` pass it on unexpanded, and
+    the path is made absolute, so that it does not depend on the working
+    directory. The folder is used as given: if it cannot be used,
+    `CacheFolderError` is raised.
+    """
+    folder = os.path.abspath(os.path.expanduser(value))
     try:
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        if not os.access(folder, os.W_OK):
-            raise OSError
-        return folder
+        return _make_writable_folder(folder)
+    except OSError as e:
+        raise CacheFolderError(
+            f"SIIBRA_CACHEDIR is set to {value!r}, but siibra cannot use it ({e}). "
+            "Set it to a folder you can write to, or unset it to use siibra's "
+            "default cache folder."
+        ) from e
+
+
+def assert_folder(folder):
+    """
+    Make sure the default cache folder exists and is writable, and return
+    it. If it cannot be used, create and return a temporary folder instead.
+    """
+    try:
+        return _make_writable_folder(folder)
     except OSError:
-        # cannot write to requested directory, create a temporary one.
+        # cannot write to the default folder, create a temporary one.
         tmpdir = tempfile.mkdtemp(prefix="siibra-cache-")
         logger.warning(
             f"Siibra created a temporary cache directory at {tmpdir}, as "
@@ -81,8 +111,9 @@ class Cache:
         """
         if cls._instance is None:
             if SIIBRA_CACHEDIR:
-                cls.folder = SIIBRA_CACHEDIR
-            cls.folder = assert_folder(cls.folder)
+                cls.folder = _user_cache_folder(SIIBRA_CACHEDIR)
+            else:
+                cls.folder = assert_folder(cls.folder)
             cls._instance = cls.__new__(cls)
             if SKIP_CACHEINIT_MAINTENANCE:
                 logger.debug("Will not run maintenance on cache as SKIP_CACHE_MAINTENANCE is set to True.")
@@ -91,11 +122,10 @@ class Cache:
         return cls._instance
 
     def clear(self):
-        import shutil
-
+        """Delete all cached files. The cache stays in the same folder."""
         logger.info(f"Clearing siibra cache at {self.folder}")
         shutil.rmtree(self.folder)
-        self.folder = assert_folder(self.folder)
+        os.makedirs(self.folder)
 
     def run_maintenance(self):
         """
