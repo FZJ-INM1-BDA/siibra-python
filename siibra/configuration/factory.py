@@ -521,7 +521,10 @@ class Factory:
         copied_spec = {**spec}
         copied_spec['id'] = copied_spec.pop("@id")
         copied_spec.pop("@type", None)
-        return GeometryDataFeature(**copied_spec)
+        
+        species = Species.decode(copied_spec.pop("ebrains"))
+        created_anchor = anchor.AnatomicalAnchor(species)
+        return GeometryDataFeature(anchor=created_anchor, **copied_spec)
 
 
     @classmethod
