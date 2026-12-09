@@ -21,11 +21,12 @@ from .requests import (
     find_suitiable_decoder,
     DECODERS
 )
-from .cache import CACHE, cache_user_fn
+from .cache import CACHE
 
 from ..commons import logger, siibra_tqdm
 
 from abc import ABC, abstractmethod
+from functools import lru_cache
 from urllib.parse import quote
 import pathlib
 import re
@@ -375,12 +376,12 @@ class DataProxyConnector(RepositoryConnector):
         self.main_folder = main_folder
         self._bucket_cached = None
 
-        # The bucket name is an argument only to be part of the cache key:
-        # listings of the same prefix in different buckets must not mix.
-        def ls(bucketname: str, prefix: str = ""):
+        # listings are cached per connector
+        @lru_cache(maxsize=None)
+        def ls(prefix: str = ""):
             return list(self._bucket.ls(prefix=prefix))
 
-        self._ls_cached = cache_user_fn(ls)
+        self._ls_cached = ls
 
     @property
     def _bucket(self):
@@ -390,7 +391,7 @@ class DataProxyConnector(RepositoryConnector):
         return self._bucket_cached
 
     def _ls(self, prefix: str):
-        return self._ls_cached(self.bucketname, prefix)
+        return self._ls_cached(prefix)
 
     def search_files(self, folder: str = "", suffix: str = "", recursive: bool = False):
         if recursive is False:
