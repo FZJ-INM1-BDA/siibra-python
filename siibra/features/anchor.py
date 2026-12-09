@@ -41,6 +41,11 @@ class AnatomicalAnchor:
     _MATCH_MEMO: Dict[str, Dict[Region, AssignmentQualification]] = {}
     _MASK_MEMO = {}
 
+    # Maximum number of assignment results kept per anchor. Preconfigured
+    # features (and thus their anchors) live for the whole session, so the
+    # results are bounded to avoid unlimited growth in long-running processes.
+    _MAX_ASSIGNMENTS = 4
+
     def __init__(self, species: Union[List[Species], Species, str], location: Location = None, region: Union[str, Region] = None):
 
         if isinstance(species, (str, Species)):
@@ -140,11 +145,27 @@ class AnatomicalAnchor:
     def __repr__(self):
         return self.__str__()
 
-    def assign(self, concept: AtlasConcept):
+    def assign(self, concept: Union[AtlasConcept, Location]) -> List[AnatomicalAssignment]:
         """
         Match this anchoring to an atlas concept.
+
+        Parameters
+        ----------
+        concept : AtlasConcept or Location
+
+        Returns
+        -------
+        List[AnatomicalAssignment]
+            Sorted assignments; empty if the anchor does not match the concept.
+
+        Note
+        ----
+        The results of the last `_MAX_ASSIGNMENTS` assigned concepts are kept
+        (first in, first out). The returned list is shared with this cache and
+        must not be modified.
         """
-        if concept not in self._assignments:
+        assignments = self._assignments.get(concept)
+        if assignments is None:
             matches: List[AnatomicalAssignment] = []
             if isinstance(concept, Space) and self.space == concept:
                 matches.append(
@@ -167,13 +188,18 @@ class AnatomicalAnchor:
                 for region in self.regions:
                     match = AnatomicalAnchor.match_location_to_region(concept, region)
                     matches.append(None if match is None else match.invert())
-            self._assignments[concept] = sorted(m for m in matches if m is not None)
+            assignments = sorted(m for m in matches if m is not None)
+            self._assignments[concept] = assignments
+            # evict the oldest entries; the concept just inserted is the newest
+            # and therefore kept, so it stays available via last_match_result.
+            while len(self._assignments) > self._MAX_ASSIGNMENTS:
+                del self._assignments[next(iter(self._assignments))]
 
         self._last_matched_concept = concept \
-            if len(self._assignments[concept]) > 0 \
+            if len(assignments) > 0 \
             else None
 
-        return self._assignments[concept]
+        return assignments
 
     def matches(self, concept: AtlasConcept):
         return len(self.assign(concept)) > 0

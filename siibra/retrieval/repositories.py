@@ -302,11 +302,12 @@ class ZipfileConnector(RepositoryConnector):
         return os.path.join(folder, filename)
 
     def search_files(self, folder="", suffix="", recursive=False):
-        container = ZipFile(self.zipfile)
+        with ZipFile(self.zipfile) as container:
+            fnames = container.namelist()
         result = []
         if folder and not folder.endswith(os.path.sep):
             folder += os.path.sep
-        for fname in container.namelist():
+        for fname in fnames:
             if os.path.dirname(fname.replace(folder, "")) and not recursive:
                 continue
             if not os.path.basename(fname):
@@ -339,8 +340,9 @@ class ZipfileConnector(RepositoryConnector):
 
         @property
         def data(self):
-            container = ZipFile(self.zipfile)
-            return self.func(container.open(self.filename).read())
+            with ZipFile(self.zipfile) as container:
+                content = container.read(self.filename)
+            return self.func(content)
 
     def get_loader(self, filename, folder="", decode_func=None):
         """Get a lazy loader for a file, for loading data
