@@ -217,7 +217,9 @@ class GitlabConnector(RepositoryConnector):
             if not os.path.isdir(archive_directory):
 
                 url = self.base_url + f"/archive.tar.gz?sha={ref}"
-                resp = requests.get(url)
+                # jugit uses anubis default config to guard against bot
+                # bypass for /api is to add accept=applicaiton/json header
+                resp = requests.get(url, headers={ "Accept": "application/json" })
                 tar_filename = f"{archive_directory}.tar.gz"
 
                 resp.raise_for_status()
