@@ -27,7 +27,6 @@ Several types of connectivity are supported. As of now, these include
 """
 
 # %%
-import matplotlib.pyplot as plt
 from nilearn import plotting
 import siibra
 # sphinx_gallery_thumbnail_number = 2
@@ -100,63 +99,6 @@ plotting.view_connectome(
     node_size=3, colorbar=False,
     edge_cmap="bwr"
 )
-
-# %%
-# Some datasets provide matrices of groups of subjects instead of individual
-# subjects. For Julich-Brain 3.1, the 1000BRAINS cohort comes as mean
-# streamline counts of age groups and sex groups. The name of the group is the
-# subject of each matrix, and `group_level` marks the matrix as a group mean.
-julich_brain_31 = siibra.parcellations.get("julich 3.1")
-for f in siibra.features.get(julich_brain_31, siibra.features.connectivity.StreamlineCounts):
-    if f.cohort == "1000BRAINS":
-        groups = f
-print(groups.name)
-for group in groups:
-    print(group.subject, group._group_level)
-
-# %%
-# The groups overlap, since each subject belongs to an age group and to a sex
-# group. siibra therefore does not average them: `groups.data` and
-# `groups.plot()` raise an error. Instead, we compare the groups with each
-# other. Here, we plot the connectivity profile of area hOc1 in the left
-# hemisphere for each age group, selecting the groups by name. The bars are
-# coloured by connection strength.
-age_groups = [
-    "age-group-mean-18-25",
-    "age-group-mean-26-35",
-    "age-group-mean-36-45",
-    "age-group-mean-46-55",
-    "age-group-mean-56-65",
-    "age-group-mean-66-75",
-    "age-group-mean-76-87",
-]
-area_hoc1_left = julich_brain_31.get_region("hoc1 left")
-fig, axs = plt.subplots(4, 2, figsize=(14, 16))
-for ax, group in zip(axs.flat, age_groups):
-    groups.get_element(group).plot(
-        regions=area_hoc1_left, max_rows=10, ax=ax, title=group, ylabel=""
-    )
-axs.flat[-1].set_visible(False)
-
-# %%
-# The same comparison for the sex groups, for area 44 in the right hemisphere.
-area_44_right = julich_brain_31.get_region("44 right")
-sex_groups = ["sex-group-mean-female", "sex-group-mean-male"]
-fig, axs = plt.subplots(1, 2, figsize=(14, 5))
-for ax, group in zip(axs, sex_groups):
-    groups.get_element(group).plot(
-        regions=area_44_right, max_rows=10, ax=ax, title=group, ylabel=""
-    )
-
-# %%
-# The colours of a profile are available as RGB values from 0 to 255, for
-# example to colour the regions in a map. `backend` selects whether the colour
-# gradient is a matplotlib colormap or a plotly colorscale.
-female = groups.get_element("sex-group-mean-female")
-for region, rgb in female.get_profile_colorscale(
-    area_44_right, max_rows=5, colorgradient="viridis", backend="matplotlib"
-):
-    print(region.name, rgb)
 
 # %%
 # You can also access to F-Tract atlases using `siibra`. Unlike the most
