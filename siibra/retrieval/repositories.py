@@ -172,7 +172,9 @@ class GitlabConnector(RepositoryConnector):
 
         # in the context of a python session, it is EXTREMELY unlikely that commits will be pushed
         # in contrast, this loader is one of the major triggerer of 429
-        self._branchloader = HttpRequest(f"{self.base_url}/branches", DECODERS[".json"])
+        self._branchloader = HttpRequest(f"{self.base_url}/branches", DECODERS[".json"], headers={
+            "accept": "application/json"
+        })
         self._tag_checked = True if skip_branchtest else False
         self._want_commit_cached = None
         self.archive_mode = archive_mode
@@ -217,7 +219,9 @@ class GitlabConnector(RepositoryConnector):
             if not os.path.isdir(archive_directory):
 
                 url = self.base_url + f"/archive.tar.gz?sha={ref}"
-                resp = requests.get(url)
+                # jugit uses anubis default config to guard against bot
+                # bypass for /api is to add accept=applicaiton/json header
+                resp = requests.get(url, headers={ "Accept": "application/json" })
                 tar_filename = f"{archive_directory}.tar.gz"
 
                 resp.raise_for_status()
