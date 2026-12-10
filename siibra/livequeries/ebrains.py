@@ -19,13 +19,33 @@ from . import query
 
 from ..commons import logger, siibra_tqdm
 from ..features import anchor as _anchor
-from ..retrieval import requests, datasets
+from ..retrieval import requests, datasets, cache
 from ..core import parcellation, region
 
 from collections import defaultdict
+import hashlib
+import os
 import re
+import uuid
+from typing import Dict
 from packaging.version import Version, InvalidVersion
-from tempfile import NamedTemporaryFile
+
+
+def _write_ignored_datasets(ignored: Dict[str, str]) -> str:
+    """
+    Write the ids and names of ignored datasets to a file in the siibra
+    cache, and return its path. The file is named by its content, so that
+    repeated queries reuse it.
+    """
+    digest = hashlib.sha256("\n".join(sorted(ignored)).encode("utf-8")).hexdigest()
+    path = cache.CACHE.build_filename(f"ebrains-unknown-species-{digest}", suffix=".txt")
+    if not os.path.isfile(path):
+        tmp = f"{path}.tmp-{uuid.uuid4().hex}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            for dsid, dsname in ignored.items():
+                f.write(f"{dsid} {dsname}\n")
+        os.replace(tmp, path)  # never a half-written file under the final name
+    return path
 
 
 class EbrainsFeatureQuery(query.LiveQuery, args=[], FeatureType=_ebrains.EbrainsDataFeature):
@@ -108,14 +128,11 @@ class EbrainsFeatureQuery(query.LiveQuery, args=[], FeatureType=_ebrains.Ebrains
                     versioned_datasets[name][version] = dset
 
         if len(invalid_species_datasets) > 0:
-            with NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
-                for dsid, dsname in invalid_species_datasets.items():
-                    f.write(f"{dsid} {dsname}\n")
-                logger.warning(
-                    f"{len(invalid_species_datasets)} datasets have been ignored, "
-                    "because siibra could not decode their species. "
-                    f"See {f.name}"
-                )
+            logger.warning(
+                f"{len(invalid_species_datasets)} datasets have been ignored, "
+                "because siibra could not decode their species. "
+                f"See {_write_ignored_datasets(invalid_species_datasets)}"
+            )
 
         # if versioned datasets have been recorded, register only
         # the newest one with older ones linked as a version history.

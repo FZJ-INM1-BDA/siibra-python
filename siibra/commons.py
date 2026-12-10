@@ -22,7 +22,7 @@ import logging
 from tqdm import tqdm
 import numpy as np
 import pandas as pd
-from typing import Generic, Iterable, Iterator, List, TypeVar, Union, Dict
+from typing import Generic, Iterable, Iterator, List, Literal, Optional, TypeVar, Union, Dict
 from skimage.filters import gaussian
 from dataclasses import dataclass
 try:
@@ -48,6 +48,42 @@ SIIBRA_USE_CONFIGURATION = os.getenv("SIIBRA_USE_CONFIGURATION")
 SIIBRA_USE_LOCAL_SNAPSPOT = os.getenv("SIIBRA_USE_LOCAL_SNAPSPOT")
 SKIP_CACHEINIT_MAINTENANCE = os.getenv("SKIP_CACHEINIT_MAINTENANCE")
 NEUROGLANCER_MAX_GIB = os.getenv("NEUROGLANCER_MAX_GIB", 0.2)
+
+AuthMode = Literal["off", "noninteractive"]
+
+
+def _read_auth_mode(
+    value: Optional[str],
+    client_id: Optional[str],
+    client_secret: Optional[str],
+) -> AuthMode:
+    """
+    Read SIIBRA_FRONTEND, which sets whether siibra reads private EBRAINS
+    data-proxy buckets:
+
+    - "off" (default, also when unset or empty): no. A private bucket
+      answers 401, and siibra raises an error.
+    - "noninteractive": yes, with a service account, logged in with client credentials
+      from $KEYCLOAK_CLIENT_ID and $KEYCLOAK_CLIENT_SECRET.
+
+    Raises ValueError for any other value, and for "noninteractive" without the
+    service account's credentials.
+    """
+    if not value:
+        return "off"
+    if value not in ("off", "noninteractive"):
+        raise ValueError(f"SIIBRA_FRONTEND must be 'off' or 'noninteractive', not {value!r}.")
+    if value == "noninteractive" and not (client_id and client_secret):
+        raise ValueError(
+            "SIIBRA_FRONTEND=noninteractive needs the service account's credentials in "
+            "KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET."
+        )
+    return value
+
+
+SIIBRA_FRONTEND: AuthMode = _read_auth_mode(
+    os.getenv("SIIBRA_FRONTEND"), KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET
+)
 
 with open(os.path.join(ROOT_DIR, "VERSION"), "r") as fp:
     __version__ = fp.read().strip()
