@@ -1,4 +1,4 @@
-"""SIIBRA_AUTH_MODE=api: private data-proxy buckets read with the deployment's service account."""
+"""SIIBRA_FRONTEND=api: private data-proxy buckets read with the deployment's service account."""
 
 import json
 import logging
@@ -42,7 +42,7 @@ def isolated(tmp_path, monkeypatch):
     folder = tmp_path / "cache"
     folder.mkdir()
     monkeypatch.setattr(CACHE, "folder", str(folder))
-    monkeypatch.setattr(req_module, "AUTH_MODE", "api")
+    monkeypatch.setattr(req_module, "AUTH_MODE", "noninteractive")
     monkeypatch.setattr(req_module, "_private_buckets", set())
     monkeypatch.setattr(req_module, "KEYCLOAK_CLIENT_ID", CLIENT_ID)
     monkeypatch.setattr(req_module, "KEYCLOAK_CLIENT_SECRET", CLIENT_SECRET)
@@ -105,7 +105,7 @@ def not_to_dataproxy_or_iam(m):
     return [r for r in m.request_history if r.hostname not in ("data-proxy.ebrains.eu", "iam.ebrains.eu")]
 
 
-# --- SIIBRA_AUTH_MODE takes exactly "off" or "api" ------------------------------------------
+# --- SIIBRA_FRONTEND takes exactly "off" or "noninteractive" ------------------------------------------
 
 @pytest.mark.parametrize("value", [None, ""])
 def test_unset_mode_is_off(value):
@@ -114,10 +114,10 @@ def test_unset_mode_is_off(value):
 
 def test_valid_modes():
     assert _read_auth_mode("off", None, None) == "off"
-    assert _read_auth_mode("api", "id", "secret") == "api"
+    assert _read_auth_mode("noninteractive", "id", "secret") == "noninteractive"
 
 
-@pytest.mark.parametrize("value", ["API", "Api", " api", "on", "1", "memory", "cache"])
+@pytest.mark.parametrize("value", ["noninteractive", "noninteractive", " api", "on", "1", "memory", "cache"])
 def test_any_other_value_raises(value):
     with pytest.raises(ValueError, match="must be 'off' or 'api'"):
         _read_auth_mode(value, "id", "secret")
@@ -126,7 +126,7 @@ def test_any_other_value_raises(value):
 @pytest.mark.parametrize("client_id, client_secret", [(None, None), ("id", None), (None, "secret"), ("", "")])
 def test_api_mode_without_credentials_raises(client_id, client_secret):
     with pytest.raises(ValueError, match="KEYCLOAK_CLIENT_ID and KEYCLOAK_CLIENT_SECRET"):
-        _read_auth_mode("api", client_id, client_secret)
+        _read_auth_mode("noninteractive", client_id, client_secret)
 
 
 def run_import(env):
@@ -139,17 +139,17 @@ def run_import(env):
 
 
 def test_import_fails_for_an_invalid_mode():
-    result = run_import({"SIIBRA_AUTH_MODE": "Api"})
+    result = run_import({"SIIBRA_FRONTEND": "noninteractive"})
     assert result.returncode != 0 and "must be 'off' or 'api'" in result.stderr
 
 
 def test_import_fails_for_api_mode_without_credentials():
-    result = run_import({"SIIBRA_AUTH_MODE": "api", "KEYCLOAK_CLIENT_ID": None, "KEYCLOAK_CLIENT_SECRET": None})
+    result = run_import({"SIIBRA_FRONTEND": "noninteractive", "KEYCLOAK_CLIENT_ID": None, "KEYCLOAK_CLIENT_SECRET": None})
     assert result.returncode != 0 and "KEYCLOAK_CLIENT_ID" in result.stderr
 
 
 def test_import_with_api_mode_and_credentials():
-    result = run_import({"SIIBRA_AUTH_MODE": "api", "KEYCLOAK_CLIENT_ID": "id", "KEYCLOAK_CLIENT_SECRET": "s"})
+    result = run_import({"SIIBRA_FRONTEND": "noninteractive", "KEYCLOAK_CLIENT_ID": "id", "KEYCLOAK_CLIENT_SECRET": "s"})
     assert result.returncode == 0, result.stderr
     assert "MODE=api" in result.stdout
 
@@ -161,7 +161,7 @@ def test_off_mode_raises_a_clear_error_and_uses_no_token(monkeypatch):
     with requests_mock.Mocker() as m:
         serve_iam(m)
         serve_private(m, CSV_URL, CSV)
-        with pytest.raises(SiibraHttpRequestError, match="SIIBRA_AUTH_MODE=api") as e:
+        with pytest.raises(SiibraHttpRequestError, match="SIIBRA_FRONTEND=api") as e:
             HttpRequest(CSV_URL).get()
         assert e.value.status_code == 401
         assert m.call_count == 1 and "Authorization" not in m.request_history[0].headers
@@ -362,7 +362,7 @@ def test_unauthorized_outside_dataproxy_buckets_does_not_log_in():
         with pytest.raises(SiibraHttpRequestError) as e:
             HttpRequest(url).get()
     assert e.value.status_code == 401 and issued == []
-    assert "SIIBRA_AUTH_MODE" not in str(e.value)
+    assert "SIIBRA_FRONTEND" not in str(e.value)
 
 
 def test_public_bucket_endpoint_is_not_a_private_bucket():

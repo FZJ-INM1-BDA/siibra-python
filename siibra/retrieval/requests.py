@@ -23,7 +23,7 @@ from ..commons import (
     KEYCLOAK_CLIENT_SECRET,
     siibra_tqdm,
     SIIBRA_USE_LOCAL_SNAPSPOT,
-    SIIBRA_AUTH_MODE,
+    SIIBRA_FRONTEND,
 )
 from .. import __version__
 
@@ -150,7 +150,7 @@ class SiibraHttpRequestError(Exception):
 class EbrainsAccessDeniedError(SiibraHttpRequestError, EbrainsAuthenticationError):
     """
     A private EBRAINS data-proxy bucket refused the deployment's service
-    account (SIIBRA_AUTH_MODE=api).
+    account (SIIBRA_FRONTEND=api).
     """
     def __init__(self, url: str, msg: str, status_code: int = 403):
         SiibraHttpRequestError.__init__(self, url=url, status_code=status_code, msg=msg)
@@ -252,7 +252,7 @@ class HttpRequest:
                     status_code=401, url=self.url,
                     msg=(
                         "This EBRAINS data-proxy bucket is not publicly accessible. siibra 0.4 "
-                        "reads private buckets only in deployments set up with SIIBRA_AUTH_MODE=api."
+                        "reads private buckets only in deployments set up with SIIBRA_FRONTEND=api."
                     ),
                 )
             raise SiibraHttpRequestError(status_code=r.status_code, url=self.url)
@@ -561,9 +561,9 @@ class EbrainsRequest(HttpRequest):
 
 
 # Whether siibra reads private EBRAINS data-proxy buckets, see
-# SIIBRA_AUTH_MODE in siibra.commons. Read at import; a module attribute
+# SIIBRA_FRONTEND in siibra.commons. Read at import; a module attribute
 # only so that tests can change it.
-AUTH_MODE = SIIBRA_AUTH_MODE
+AUTH_MODE = SIIBRA_FRONTEND
 
 _BUCKET_URL = re.compile(r"^https://data-proxy\.ebrains\.eu/api/v1/buckets/(?P<bucket>[^/?#]+)")
 _private_buckets: Set[str] = set()
@@ -614,7 +614,7 @@ class _ServiceAccount:
         if not r.ok or "access_token" not in body:
             reason = body.get("error_description") or body.get("error") or f"status {r.status_code}"
             raise EbrainsAuthenticationError(
-                f"The EBRAINS login of the service account for SIIBRA_AUTH_MODE=api failed: {reason}"
+                f"The EBRAINS login of the service account for SIIBRA_FRONTEND=api failed: {reason}"
             )
         # without "expires_in", renew on every use rather than risk an expired token
         lifetime = float(body.get("expires_in", 0))
@@ -629,7 +629,7 @@ def _bucket_of(url: str) -> Optional[str]:
 
 def _known_private(url: str) -> bool:
     """Whether `url` lies in a bucket already found private, in api mode."""
-    return AUTH_MODE == "api" and _bucket_of(url) in _private_buckets
+    return AUTH_MODE == "noninteractive" and _bucket_of(url) in _private_buckets
 
 
 def _mark_private(url: str) -> bool:
@@ -639,7 +639,7 @@ def _mark_private(url: str) -> bool:
     request is repeated with the service account. Otherwise return False.
     """
     bucket = _bucket_of(url)
-    if bucket is None or AUTH_MODE != "api":
+    if bucket is None or AUTH_MODE != "noninteractive":
         return False
     if bucket not in _private_buckets:
         _private_buckets.add(bucket)
@@ -676,7 +676,7 @@ def _open_private(url: str, headers: dict, other_kwargs: dict, post: bool = Fals
     store refuses requests that carry it.
     """
     bucket = _bucket_of(url)
-    if bucket is None or AUTH_MODE != "api":
+    if bucket is None or AUTH_MODE != "noninteractive":
         raise ValueError(f"siibra sends the service account's token to data-proxy buckets only, in api mode, not to {url}")
     headers = {
         **USER_AGENT_HEADER,
@@ -730,7 +730,7 @@ def _open_private(url: str, headers: dict, other_kwargs: dict, post: bool = Fals
                 url,
                 status_code=r.status_code,
                 msg=(
-                    f"The service account (SIIBRA_AUTH_MODE=api) has no access to the "
+                    f"The service account (SIIBRA_FRONTEND=api) has no access to the "
                     f"private data-proxy bucket '{bucket}' (data-proxy: {detail})."
                 ),
             )

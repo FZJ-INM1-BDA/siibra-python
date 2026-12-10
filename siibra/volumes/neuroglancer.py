@@ -35,7 +35,7 @@ import requests as _requests_lib
 class _SiibraHttpAccessor(HttpAccessor):
     """
     `HttpAccessor` that can also read private EBRAINS data-proxy buckets in
-    api mode (SIIBRA_AUTH_MODE=api), with the deployment's service account.
+    api mode (SIIBRA_FRONTEND=api), with the deployment's service account.
     Elsewhere, it behaves exactly like `HttpAccessor`.
     """
 
