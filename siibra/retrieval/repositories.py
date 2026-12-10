@@ -172,7 +172,9 @@ class GitlabConnector(RepositoryConnector):
 
         # in the context of a python session, it is EXTREMELY unlikely that commits will be pushed
         # in contrast, this loader is one of the major triggerer of 429
-        self._branchloader = HttpRequest(f"{self.base_url}/branches", DECODERS[".json"])
+        self._branchloader = HttpRequest(f"{self.base_url}/branches", DECODERS[".json"], headers={
+            "accept": "application/json"
+        })
         self._tag_checked = True if skip_branchtest else False
         self._want_commit_cached = None
         self.archive_mode = archive_mode
