@@ -49,25 +49,25 @@ SIIBRA_USE_LOCAL_SNAPSPOT = os.getenv("SIIBRA_USE_LOCAL_SNAPSPOT")
 SKIP_CACHEINIT_MAINTENANCE = os.getenv("SKIP_CACHEINIT_MAINTENANCE")
 NEUROGLANCER_MAX_GIB = os.getenv("NEUROGLANCER_MAX_GIB", 0.2)
 
-AuthMode = Literal["off", "noninteractive"]
+FrontendMode = Literal["off", "noninteractive"]
 
 
-def _read_auth_mode(
+def _read_frontend_mode(
     value: Optional[str],
     client_id: Optional[str],
     client_secret: Optional[str],
-) -> AuthMode:
+) -> FrontendMode:
     """
     Read SIIBRA_FRONTEND, which sets whether siibra reads private EBRAINS
     data-proxy buckets:
 
     - "off" (default, also when unset or empty): no. A private bucket
       answers 401, and siibra raises an error.
-    - "noninteractive": yes, with a service account, logged in with client credentials
-      from $KEYCLOAK_CLIENT_ID and $KEYCLOAK_CLIENT_SECRET.
+    - "noninteractive": yes, with a service account, logged in with client
+      credentials from $KEYCLOAK_CLIENT_ID and $KEYCLOAK_CLIENT_SECRET.
 
-    Raises ValueError for any other value, and for "noninteractive" without the
-    service account's credentials.
+    Raises ValueError for any other value, and for "noninteractive" without
+    the service account's credentials.
     """
     if not value:
         return "off"
@@ -81,7 +81,7 @@ def _read_auth_mode(
     return value
 
 
-SIIBRA_FRONTEND: AuthMode = _read_auth_mode(
+SIIBRA_FRONTEND: FrontendMode = _read_frontend_mode(
     os.getenv("SIIBRA_FRONTEND"), KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET
 )
 

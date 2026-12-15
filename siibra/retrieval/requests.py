@@ -150,7 +150,8 @@ class SiibraHttpRequestError(Exception):
 class EbrainsAccessDeniedError(SiibraHttpRequestError, EbrainsAuthenticationError):
     """
     A private EBRAINS data-proxy bucket refused the deployment's service
-    account (SIIBRA_FRONTEND=api).
+    account (SIIBRA_FRONTEND=noninteractive): the account has no access to
+    it. Both a `SiibraHttpRequestError` and an `EbrainsAuthenticationError`.
     """
     def __init__(self, url: str, msg: str, status_code: int = 403):
         SiibraHttpRequestError.__init__(self, url=url, status_code=status_code, msg=msg)
@@ -229,32 +230,31 @@ class HttpRequest:
             key: self.kwargs[key] for key in self.kwargs if key != "headers"
         }
 
-        if _known_private(self.url):
-            r = _open_private(self.url, headers, other_kwargs, self.post)
-        else:
-            http_method = requests.post if self.post else requests.get
-            r = http_method(
-                self.url,
-                headers={
-                    **USER_AGENT_HEADER,
-                    **headers,
-                },
-                **other_kwargs,
-                stream=True,
-            )
-            if r.status_code == 401 and _mark_private(self.url):
-                r.close()
-                r = _open_private(self.url, headers, other_kwargs, self.post)
+        http_method = requests.post if self.post else _get
+        r = http_method(
+            self.url,
+            headers={
+                **USER_AGENT_HEADER,
+                **headers,
+            },
+            **other_kwargs,
+            stream=True,
+        )
 
         if not r.ok:
             if r.status_code == 401 and _bucket_of(self.url):
-                raise SiibraHttpRequestError(
-                    status_code=401, url=self.url,
-                    msg=(
+                if FRONTEND == "noninteractive":  # only a POST gets here
+                    msg = (
+                        "This EBRAINS data-proxy bucket is not publicly accessible, and siibra "
+                        "reads private buckets with GET only."
+                    )
+                else:
+                    msg = (
                         "This EBRAINS data-proxy bucket is not publicly accessible. siibra 0.4 "
-                        "reads private buckets only in deployments set up with SIIBRA_FRONTEND=api."
-                    ),
-                )
+                        "reads private buckets only in deployments set up with "
+                        "SIIBRA_FRONTEND=noninteractive."
+                    )
+                raise SiibraHttpRequestError(status_code=401, url=self.url, msg=msg)
             raise SiibraHttpRequestError(status_code=r.status_code, url=self.url)
 
         size_bytes = int(r.headers.get("content-length", 0))
@@ -346,6 +346,9 @@ class EbrainsRequest(HttpRequest):
     keycloak_endpoint = (
         "https://iam.ebrains.eu/auth/realms/hbp/protocol/openid-connect/token"
     )
+    # init_oidc() may replace it by the one IAM announces; without this default,
+    # kg_token failed with $KEYCLOAK_CLIENT_ID/_SECRET unless the device flow ran first
+    _IAM_TOKEN_ENDPOINT: str = keycloak_endpoint
 
     def __init__(
         self, url, decoder=None, params={}, msg_if_not_cached=None, post=False
@@ -563,35 +566,36 @@ class EbrainsRequest(HttpRequest):
 # Whether siibra reads private EBRAINS data-proxy buckets, see
 # SIIBRA_FRONTEND in siibra.commons. Read at import; a module attribute
 # only so that tests can change it.
-AUTH_MODE = SIIBRA_FRONTEND
+FRONTEND = SIIBRA_FRONTEND
 
+_BUCKETS_PREFIX = "https://data-proxy.ebrains.eu/api/v1/buckets/"
 _BUCKET_URL = re.compile(r"^https://data-proxy\.ebrains\.eu/api/v1/buckets/(?P<bucket>[^/?#]+)")
 _private_buckets: Set[str] = set()
 
 
 class _ServiceAccount:
     """
-    The deployment's own EBRAINS identity in api mode: a service account,
-    logged in with client credentials ($KEYCLOAK_CLIENT_ID and
+    The deployment's own EBRAINS identity in noninteractive mode: a service
+    account, logged in with client credentials ($KEYCLOAK_CLIENT_ID and
     $KEYCLOAK_CLIENT_SECRET). Its token is shared by all threads of the
-    process and renewed shortly before it expires. It is never used for
-    anything but data-proxy buckets.
+    process and renewed shortly before it expires.
     """
 
     # "team" puts the account's collab roles into the token, which the
     # data-proxy needs to grant access to collab buckets.
     SCOPE = "openid team"
     RENEW_BEFORE_EXPIRY_SEC = 60
+    # the login runs while holding the lock, so it must not hang
+    LOGIN_TIMEOUT_SEC = 30
 
     _token: Optional[str] = None
     _expires_at: float = 0.0
     _lock = threading.Lock()
 
     @classmethod
-    def token(cls, renew: bool = False) -> str:
-        """The current token. `renew` gets a new one, e.g. after the old one was refused."""
+    def token(cls) -> str:
         with cls._lock:
-            if renew or cls._token is None or time() >= cls._expires_at - cls.RENEW_BEFORE_EXPIRY_SEC:
+            if cls._token is None or time() >= cls._expires_at - cls.RENEW_BEFORE_EXPIRY_SEC:
                 cls._token, cls._expires_at = cls._login()
             return cls._token
 
@@ -606,15 +610,17 @@ class _ServiceAccount:
                 "scope": cls.SCOPE,
             },
             headers=USER_AGENT_HEADER,
+            timeout=cls.LOGIN_TIMEOUT_SEC,
         )
         try:
             body = r.json()
-        except ValueError:
+        except requests.exceptions.JSONDecodeError:
             body = {}
         if not r.ok or "access_token" not in body:
             reason = body.get("error_description") or body.get("error") or f"status {r.status_code}"
             raise EbrainsAuthenticationError(
-                f"The EBRAINS login of the service account for SIIBRA_FRONTEND=api failed: {reason}"
+                f"The EBRAINS login of the service account for SIIBRA_FRONTEND=noninteractive "
+                f"failed: {reason}"
             )
         # without "expires_in", renew on every use rather than risk an expired token
         lifetime = float(body.get("expires_in", 0))
@@ -627,125 +633,78 @@ def _bucket_of(url: str) -> Optional[str]:
     return None if match is None else match.group("bucket")
 
 
-def _known_private(url: str) -> bool:
-    """Whether `url` lies in a bucket already found private, in api mode."""
-    return AUTH_MODE == "noninteractive" and _bucket_of(url) in _private_buckets
-
-
-def _mark_private(url: str) -> bool:
-    """
-    Called after `url` answered 401 to a request without a token. In api
-    mode, remember its bucket as private and return True, so that the
-    request is repeated with the service account. Otherwise return False.
-    """
-    bucket = _bucket_of(url)
-    if bucket is None or AUTH_MODE != "noninteractive":
-        return False
-    if bucket not in _private_buckets:
-        _private_buckets.add(bucket)
-        logger.info(f"The EBRAINS data-proxy bucket '{bucket}' is private; reading it with the service account.")
-    return True
-
-
 def _failure_detail(r: requests.Response, limit: int = 300) -> str:
-    """The reason a server gave for a failed request, shortened for error messages."""
+    """The reason the data-proxy gave for refusing a request, shortened for error messages."""
     try:
-        body = next(r.iter_content(4096), b"")
-    except Exception:
-        return f"status {r.status_code}"
-    try:
-        parsed = json.loads(body)
-        text = parsed.get("detail", body.decode()) if isinstance(parsed, dict) else body.decode()
-    except ValueError:
-        text = body.decode("utf-8", errors="replace")
+        body = r.json()
+        text = body.get("detail", r.text) if isinstance(body, dict) else r.text
+    except requests.exceptions.JSONDecodeError:
+        text = r.text
     text = " ".join(str(text).split())
     if len(text) > limit:
         text = text[:limit] + "..."
     return f"status {r.status_code}: {text}" if text else f"status {r.status_code}"
 
 
-def _open_private(url: str, headers: dict, other_kwargs: dict, post: bool = False) -> requests.Response:
+def _temporary_link(get: Callable[..., requests.Response], url: str, bucket: str, kwargs: dict) -> str:
     """
-    Open an object of a private data-proxy bucket with the service account,
-    and return the streamed response with its content.
-
-    Like the official EBRAINS client (ebrains-storage), this asks the
-    data-proxy for a temporary download link (`redirect=false`) with the
-    token, then downloads from the link without it. The token goes to the
-    data-proxy only: redirects are not followed with it, and the object
-    store refuses requests that carry it.
+    Ask the data-proxy, with the service account's token, for a temporary
+    download link to `url` (`redirect=false`), using `get`.
     """
-    bucket = _bucket_of(url)
-    if bucket is None or AUTH_MODE != "noninteractive":
-        raise ValueError(f"siibra sends the service account's token to data-proxy buckets only, in api mode, not to {url}")
-    headers = {
-        **USER_AGENT_HEADER,
-        **{key: val for key, val in headers.items() if key.lower() != "authorization"},
-    }
-    params = {**dict(other_kwargs.get("params") or {}), "redirect": "false"}
-    other_kwargs = {
-        key: val for key, val in other_kwargs.items()
-        if key not in ("params", "auth", "stream", "allow_redirects")
-    }
-
-    def ask_for_link(renew: bool) -> requests.Response:
-        return requests.request(
-            "POST" if post else "GET",
-            url,
-            headers={**headers, "Authorization": f"Bearer {_ServiceAccount.token(renew=renew)}"},
-            params=params,
-            allow_redirects=False,  # a redirect must not carry the token along
-            stream=True,
-            **other_kwargs,
-        )
-
-    r = ask_for_link(renew=False)
-    if r.status_code == 401:  # the token may have been revoked early: renew it once
-        r.close()
-        r = ask_for_link(renew=True)
-
-    if r.is_redirect:  # the data-proxy redirected anyway
-        link = urllib.parse.urljoin(url, r.headers["Location"])
-        r.close()
-    elif r.ok and "json" in r.headers.get("content-type", ""):
-        try:
-            body = r.json()
-        except ValueError:
-            body = None
-        finally:
-            r.close()
-        link = body.get("url") if isinstance(body, dict) else None
-        if not link:
-            raise SiibraHttpRequestError(
-                url=url, status_code=r.status_code,
-                msg="The EBRAINS data-proxy answered without a download link.",
-            )
-    elif r.ok:  # the data-proxy sent the object itself
-        return r
-    else:
-        detail = _failure_detail(r)
-        r.close()
-        if r.status_code in (401, 403):
+    r = get(
+        url,
+        params={**dict(kwargs.get("params") or {}), "redirect": "false"},
+        headers={**USER_AGENT_HEADER, "Authorization": f"Bearer {_ServiceAccount.token()}"},
+        allow_redirects=False,  # a redirect must not carry the token along
+        timeout=kwargs.get("timeout"),
+    )
+    try:
+        if r.is_redirect:  # the data-proxy redirected anyway
+            # an absolute Location replaces the URL; a relative one is resolved against it
+            link = urllib.parse.urljoin(url, r.headers["Location"])
+        elif r.ok:
+            try:
+                body = r.json()
+            except requests.exceptions.JSONDecodeError:
+                body = None
+            link = body.get("url") if isinstance(body, dict) else None
+            if not link:
+                raise SiibraHttpRequestError(
+                    url=url, status_code=r.status_code,
+                    msg="The EBRAINS data-proxy answered without a download link.",
+                )
+        elif r.status_code in (401, 403):
             raise EbrainsAccessDeniedError(
-                url,
-                status_code=r.status_code,
+                url=url, status_code=r.status_code,
                 msg=(
-                    f"The service account (SIIBRA_FRONTEND=api) has no access to the "
-                    f"private data-proxy bucket '{bucket}' (data-proxy: {detail})."
+                    f"The EBRAINS data-proxy refused the service account "
+                    f"(SIIBRA_FRONTEND=noninteractive) for the private bucket '{bucket}' "
+                    f"({_failure_detail(r)})."
                 ),
             )
-        raise SiibraHttpRequestError(
-            url=url, status_code=r.status_code,
-            msg=f"The EBRAINS data-proxy gave no download link ({detail}).",
-        )
+        else:
+            raise SiibraHttpRequestError(
+                url=url, status_code=r.status_code,
+                msg=f"The EBRAINS data-proxy gave no download link ({_failure_detail(r)}).",
+            )
+        if urllib.parse.urlsplit(link).scheme != "https":
+            raise SiibraHttpRequestError(
+                url=url, status_code=r.status_code,
+                msg="The EBRAINS data-proxy gave a download link without https, which siibra does not use.",
+            )
+        return link
+    finally:
+        r.close()
 
-    link_parts = urllib.parse.urlsplit(link)
-    if link_parts.scheme != "https":
-        raise SiibraHttpRequestError(
-            url=url, status_code=r.status_code,
-            msg="The EBRAINS data-proxy gave a download link without https, which siibra does not use.",
-        )
-    r = requests.get(link, headers=headers, stream=True, **other_kwargs)
+
+def _download(get: Callable[..., requests.Response], link: str, url: str, kwargs: dict) -> requests.Response:
+    """
+    Download a temporary link with `get`, without a token. The caller's
+    other headers, e.g. a byte range, and arguments, e.g. `stream`, are kept.
+    """
+    headers = {key: val for key, val in (kwargs.get("headers") or {}).items() if key.lower() != "authorization"}
+    other_kwargs = {key: val for key, val in kwargs.items() if key not in ("headers", "params", "auth")}
+    r = get(link, headers=headers, **other_kwargs)
     if r.ok:
         return r
     r.close()
@@ -753,8 +712,47 @@ def _open_private(url: str, headers: dict, other_kwargs: dict, post: bool = Fals
     status = f"status {r.status_code} {r.reason}" if r.reason else f"status {r.status_code}"
     raise SiibraHttpRequestError(
         url=url, status_code=r.status_code,
-        msg=f"The download link from the EBRAINS data-proxy failed at {link_parts.netloc} ({status}).",
+        msg=f"The download link from the EBRAINS data-proxy failed at {urllib.parse.urlsplit(link).netloc} ({status}).",
     )
+
+
+def with_service_account(get: Callable[..., requests.Response]) -> Callable[..., requests.Response]:
+    """
+    Decorate a GET function that takes a URL and keyword arguments, such as
+    `requests.get` or a session's `get`.
+
+    In noninteractive mode, a GET that an EBRAINS data-proxy bucket answers
+    with 401 is repeated with the deployment's service account, and the
+    bucket is remembered as private, so that later GETs to it skip the
+    anonymous attempt. Like the official EBRAINS client (ebrains-storage),
+    `get` asks the data-proxy for a temporary download link with the token,
+    without following redirects, then downloads the link without the token.
+    As all requests go through `get`, a session's `get` reuses its
+    connections. Everything else, and everything in "off" mode, is `get`
+    unchanged.
+    """
+    @wraps(get)
+    def get_with_service_account(url: str, **kwargs) -> requests.Response:
+        bucket = _bucket_of(url)
+        if FRONTEND != "noninteractive" or bucket is None:
+            return get(url, **kwargs)
+        if bucket not in _private_buckets:
+            r = get(url, **kwargs)
+            if r.status_code != 401:
+                return r
+            r.close()
+            _private_buckets.add(bucket)
+            logger.info(f"The EBRAINS data-proxy bucket '{bucket}' is private; reading it with the service account.")
+        link = _temporary_link(get, url, bucket, kwargs)
+        return _download(get, link, url, kwargs)
+
+    return get_with_service_account
+
+
+@with_service_account
+def _get(url: str, **kwargs) -> requests.Response:
+    """The GET of HttpRequest: plain `requests.get`, which reads private buckets in noninteractive mode."""
+    return requests.get(url, **kwargs)
 
 
 def try_all_connectors():

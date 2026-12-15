@@ -21,51 +21,29 @@ from ..retrieval import requests, cache
 from ..locations import boundingbox as _boundingbox
 
 from neuroglancer_scripts.precomputed_io import get_IO_for_existing_dataset
-from neuroglancer_scripts.accessor import DataAccessError, get_accessor_for_url
-from neuroglancer_scripts.http_accessor import HttpAccessor
+from neuroglancer_scripts.accessor import get_accessor_for_url
 from neuroglancer_scripts.mesh import read_precomputed_mesh, affine_transform_mesh
 from io import BytesIO
 import nibabel as nib
 import os
 import numpy as np
 from typing import Union, Dict, Tuple
-import requests as _requests_lib
-
-
-class _SiibraHttpAccessor(HttpAccessor):
-    """
-    `HttpAccessor` that can also read private EBRAINS data-proxy buckets in
-    api mode (SIIBRA_FRONTEND=api), with the deployment's service account.
-    Elsewhere, it behaves exactly like `HttpAccessor`.
-    """
-
-    def fetch_file(self, relative_path):
-        file_url = self.base_url + relative_path
-        if not requests._known_private(file_url):
-            try:
-                r = self._session.get(file_url)
-            except _requests_lib.exceptions.RequestException as exc:
-                raise DataAccessError(f"Error reading {file_url}: {exc}") from exc
-            if not (r.status_code == 401 and requests._mark_private(file_url)):
-                try:
-                    r.raise_for_status()
-                except _requests_lib.exceptions.RequestException as exc:
-                    raise DataAccessError(f"Error reading {file_url}: {exc}") from exc
-                return r.content
-        # not a DataAccessError on purpose: fetch() skips chunks raising that
-        with requests._open_private(file_url, {}, {}) as r:
-            return r.content
 
 
 def _accessor_for(url: str):
     """
-    The accessor neuroglancer_scripts picks for `url`, except that a plain
-    `HttpAccessor` is replaced by `_SiibraHttpAccessor`. Sharded volumes keep
-    their accessor, so private sharded volumes cannot be read.
+    The accessor neuroglancer_scripts picks for `url`. If it reads over
+    http, the GET of its session is decorated with
+    `requests.with_service_account`, so that in noninteractive mode it also
+    reads private EBRAINS data-proxy buckets; in "off" mode, nothing changes.
+
+    neuroglancer_scripts reads `info` without a token to tell whether a
+    volume is sharded, so private sharded volumes cannot be read.
     """
     accessor = get_accessor_for_url(url)
-    if type(accessor) is HttpAccessor:
-        return _SiibraHttpAccessor(url)
+    session = getattr(accessor, "_session", None)
+    if session is not None:
+        session.get = requests.with_service_account(session.get)
     return accessor
 
 
