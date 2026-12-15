@@ -116,7 +116,7 @@ class BoundingBox(location.Location):
     @classmethod
     def from_image(cls, image: Nifti1Image, space, ignore_affine=False, threshold=0):
         """Construct a bounding box from a nifti image"""
-        bounds = cls._determine_bounds(image.get_fdata(), threshold=threshold)
+        bounds = cls._determine_bounds(np.asanyarray(image.dataobj), threshold=threshold)
         if bounds is None:
             return None
         if ignore_affine:
@@ -238,7 +238,7 @@ class BoundingBox(location.Location):
         coordinates into the reference space of this Bounding Box.
         """
         # nonzero voxel coordinates
-        X, Y, Z = np.where(mask.get_fdata() > threshold)
+        X, Y, Z = np.where(np.asanyarray(mask.dataobj) > threshold)
         h = np.ones(len(X))
 
         # array of homogenous physical nonzero voxel coordinates

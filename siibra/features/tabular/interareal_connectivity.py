@@ -32,7 +32,7 @@ from ...retrieval.cache import CACHE
 
 import pandas as pd
 import numpy as np
-from typing import Callable, Dict, Union, List
+from typing import Callable, Dict, Union, List, Optional
 
 try:
     from typing import Literal
@@ -207,8 +207,9 @@ class InterarealConnectivityMatrix(
 
             @property
             def data(self):
-                container = ZipFile(self.zipfile)
-                df = self.func(container.open(self.filename).read())
+                with ZipFile(self.zipfile) as container:
+                    content = container.read(self.filename)
+                df = self.func(content)
                 if self.meta is not None:
                     df = DFWithMeta(df)
                     df.meta = self.meta
@@ -280,7 +281,7 @@ class InterarealConnectivityMatrix(
         else:
             self._decode_func = self.decode_meta
         self.regions = regions
-        self._matrices = {}
+
     @property
     def subjects(self):
         """
@@ -293,7 +294,7 @@ class InterarealConnectivityMatrix(
         supername = super().name
         return f"{supername} with cohort {self.cohort}"
 
-    def get_matrix(self, subject: str = None):
+    def get_matrix(self, subject: Optional[str] = None) -> pd.DataFrame:
         """
         Returns a matrix as a pandas dataframe.
 
@@ -306,6 +307,11 @@ class InterarealConnectivityMatrix(
         -------
         pd.DataFrame
             A square matrix with region names as the column and row names.
+
+        Note
+        ----
+        Subject matrices and the mean are not kept in memory. The mean is
+        recomputed from the (disk-cached) subject files on each call.
         """
         assert len(self) > 0
         if (subject is None) and (len(self) > 1):
@@ -314,25 +320,21 @@ class InterarealConnectivityMatrix(
                 f"No subject name supplied, returning mean connectivity across {len(self)} subjects. "
                 "You might alternatively specify an individual subject."
             )
-            if "mean" not in self._matrices:
-                all_arrays = [
-                    self._connector.get(fname, decode_func=self._decode_func)
-                    for fname in siibra_tqdm(
-                        self._files.values(),
-                        total=len(self),
-                        desc=f"Averaging {len(self)} connectivity matrices"
-                    )
-                ]
-                self._matrices['mean'] = self._arraylike_to_dataframe(np.stack(all_arrays).mean(0))
-            return self._matrices['mean'].copy()
+            all_arrays = [
+                self._connector.get(fname, decode_func=self._decode_func)
+                for fname in siibra_tqdm(
+                    self._files.values(),
+                    total=len(self),
+                    desc=f"Averaging {len(self)} connectivity matrices"
+                )
+            ]
+            return self._arraylike_to_dataframe(np.stack(all_arrays).mean(0))
 
         if subject is None:
             subject = next(iter(self._files.keys()))
         if subject not in self._files:
             raise ValueError(f"Subject name '{subject}' not known, use one of: {', '.join(self._files)}")
-        if subject not in self._matrices:
-            self._matrices[subject] = self._load_matrix(subject)
-        return self._matrices[subject].copy()
+        return self._load_matrix(subject)
 
     def plot_matrix(
         self, subject: str = None, regions: List[str] = None,

@@ -27,7 +27,7 @@ from io import BytesIO
 import nibabel as nib
 import os
 import numpy as np
-from typing import Union, Dict, Tuple
+from typing import Union, Dict, Tuple, Optional
 
 
 class NeuroglancerProvider(volume.VolumeProvider, srctype="neuroglancer/precomputed"):
@@ -113,7 +113,7 @@ class NeuroglancerProvider(volume.VolumeProvider, srctype="neuroglancer/precompu
                 label = None
             if label is not None:
                 result = nib.Nifti1Image(
-                    (result.get_fdata() == label).astype('uint8'),
+                    (np.asanyarray(result.dataobj) == label).astype('uint8'),
                     result.affine
                 )
 
@@ -476,13 +476,14 @@ class NeuroglancerMesh(volume.VolumeProvider, srctype="neuroglancer/precompmesh"
         }
 
     # TODO check resource typing?
-    def __init__(self, resource: Union[str, dict], volume=None):
+    def __init__(self, resource: Union[str, dict], volume: Optional["volume.Volume"] = None) -> None:
         self.volume = volume
         self._init_url = resource
+        # fragment information is fetched lazily in _get_fragment_info()
         if isinstance(resource, str):
-            self._meshes = {None: self._fragmentinfo(resource)}
+            self._meshes: Dict[Union[str, None], str] = {None: resource}
         elif isinstance(resource, dict):
-            self._meshes = {n: self._fragmentinfo(u) for n, u in resource.items()}
+            self._meshes: Dict[Union[str, None], str] = dict(resource)
         else:
             raise ValueError(f"Resource specificaton not understood for {self.__class__.__name__}: {resource}")
 
@@ -500,7 +501,8 @@ class NeuroglancerMesh(volume.VolumeProvider, srctype="neuroglancer/precompmesh"
         # extract available fragment urls with their names for the given mesh index
         result = {}
 
-        for name, spec in self._meshes.items():
+        for name, url in self._meshes.items():
+            spec = self._fragmentinfo(url)
             mesh_key = spec.get('info', {}).get('mesh')
             meshurl = f"{spec['url']}/{mesh_key}/{str(meshindex)}:0"
             transform = spec.get('transform_nm')

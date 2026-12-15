@@ -21,7 +21,7 @@ from ...commons import logger, QUIET, siibra_tqdm
 from ...locations import pointset
 from ...retrieval.repositories import RepositoryConnector
 
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 import pandas as pd
 import numpy as np
 
@@ -68,7 +68,6 @@ class RegionalTimeseriesActivity(tabular.Tabular):
         self._files = files
         self._decode_func = decode_func
         self.regions = regions
-        self._tables = {}
         self.paradigm = paradigm
         self.timestep = timestep
 
@@ -84,7 +83,7 @@ class RegionalTimeseriesActivity(tabular.Tabular):
         supername = super().name
         return f"{supername} with paradigm {self.paradigm}"
 
-    def get_table(self, subject: str = None):
+    def get_table(self, subject: Optional[str] = None) -> pd.DataFrame:
         """
         Returns a pandas dataframe where the column headers are regions and the
         indcies indicate disctrete timesteps.
@@ -98,6 +97,11 @@ class RegionalTimeseriesActivity(tabular.Tabular):
         -------
         pd.DataFrame
             A table with region names as the column and timesteps as indices.
+
+        Note
+        ----
+        Subject tables and the mean are not kept in memory. The mean is
+        recomputed from the (disk-cached) subject files on each call.
         """
         assert len(self) > 0
         if (subject is None) and (len(self) > 1):
@@ -106,24 +110,20 @@ class RegionalTimeseriesActivity(tabular.Tabular):
                 f"No subject name supplied, returning mean signal table across {len(self)} subjects. "
                 "You might alternatively specify an individual subject."
             )
-            if "mean" not in self._tables:
-                all_arrays = [
-                    self._connector.get(fname, decode_func=self._decode_func)
-                    for fname in siibra_tqdm(
-                        self._files.values(),
-                        total=len(self),
-                        desc=f"Averaging {len(self)} signal tables"
-                    )
-                ]
-                self._tables['mean'] = self._array_to_dataframe(np.stack(all_arrays).mean(0))
-            return self._tables['mean'].copy()
+            all_arrays = [
+                self._connector.get(fname, decode_func=self._decode_func)
+                for fname in siibra_tqdm(
+                    self._files.values(),
+                    total=len(self),
+                    desc=f"Averaging {len(self)} signal tables"
+                )
+            ]
+            return self._array_to_dataframe(np.stack(all_arrays).mean(0))
         if subject is None:
             subject = next(iter(self._files.keys()))
         if subject not in self._files:
             raise ValueError(f"Subject name '{subject}' not known, use one of: {', '.join(self._files)}")
-        if subject not in self._tables:
-            self._tables[subject] = self._load_table(subject)
-        return self._tables[subject].copy()
+        return self._load_table(subject)
 
     def _load_table(self, subject: str):
         """

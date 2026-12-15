@@ -201,7 +201,7 @@ class TestParcellation(unittest.TestCase):
         ]
     )
     def test_find_regions(self, parents_only):
-        Parcellation._CACHED_REGION_SEARCHES = {}
+        Parcellation.find_regions.cache_clear()
         with patch.object(Parcellation, "registry") as parcellation_registry_mock:
             parc1 = DummyParcellation([])
             parc2 = DummyParcellation([])

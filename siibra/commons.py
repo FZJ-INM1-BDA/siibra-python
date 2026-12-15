@@ -22,7 +22,9 @@ import logging
 from tqdm import tqdm
 import numpy as np
 import pandas as pd
-from typing import Generic, Iterable, Iterator, List, TypeVar, Union, Dict
+from typing import Generic, Iterable, Iterator, List, TypeVar, Union, Dict, Tuple
+from collections import OrderedDict
+from threading import Lock
 from skimage.filters import gaussian
 from dataclasses import dataclass
 try:
@@ -387,15 +389,59 @@ def snake2camel(s: str):
 
 
 # getting nonzero pixels of pmaps is one of the most time consuming tasks when computing metrics,
-# so we cache the nonzero coordinates of array objects at runtime.
-NZCACHE = {}
+# so we cache the nonzero coordinates of the most recently used images at runtime.
+# Each entry keeps a reference to its image, so that the object id used as key
+# cannot be reused by another object while the entry exists.
+_NZCACHE_MAX_ENTRIES = 2
+_NZCACHE: "OrderedDict[int, Tuple[Nifti1Image, np.ndarray]]" = OrderedDict()
+_NZCACHE_LOCK = Lock()
 
 
-def nonzero_coordinates(arr):
-    obj_id = id(arr)
-    if obj_id not in NZCACHE:
-        NZCACHE[obj_id] = np.c_[np.nonzero(arr > 0)]
-    return NZCACHE[obj_id]
+def nonzero_coordinates(arr: np.ndarray) -> np.ndarray:
+    """
+    Voxel coordinates of the positive values in an array.
+
+    Parameters
+    ----------
+    arr : np.ndarray
+
+    Returns
+    -------
+    np.ndarray
+        Array of shape (N, arr.ndim) with the indices of the N positive values.
+    """
+    return np.c_[np.nonzero(arr > 0)]
+
+
+def _cached_nonzero_coordinates(img: Nifti1Image, arr: np.ndarray) -> np.ndarray:
+    """
+    Voxel coordinates of the positive values in the array of an image, cached
+    for the most recently used images (least recently used entry is evicted).
+
+    Parameters
+    ----------
+    img : Nifti1Image
+        Image used as cache key. A reference to it is kept while cached.
+    arr : np.ndarray
+        The (squeezed) data array of `img`.
+
+    Returns
+    -------
+    np.ndarray
+        See `nonzero_coordinates`.
+    """
+    key = id(img)
+    with _NZCACHE_LOCK:
+        if key in _NZCACHE:
+            _NZCACHE.move_to_end(key)
+            return _NZCACHE[key][1]
+    coords = nonzero_coordinates(arr)
+    with _NZCACHE_LOCK:
+        _NZCACHE[key] = (img, coords)
+        _NZCACHE.move_to_end(key)
+        while len(_NZCACHE) > _NZCACHE_MAX_ENTRIES:
+            _NZCACHE.popitem(last=False)
+    return coords
 
 
 def affine_scaling(affine):
@@ -423,19 +469,28 @@ def iterate_connected_components(img: Nifti1Image):
     )
 
 
-def compare_maps(map1: Nifti1Image, map2: Nifti1Image):
+def compare_maps(map1: Nifti1Image, map2: Nifti1Image) -> CompareMapsResult:
     """
     Compare two maps, given as Nifti1Image objects.
-    This function exploits that nibabel's get_fdata() caches the numerical arrays,
-    so we can use the object id to cache extraction of the nonzero coordinates.
-    Repeated calls involving the same map will therefore be much faster as they
-    will only access the image array if overlapping pixels are detected.
+    The nonzero coordinates of the most recently compared images are cached,
+    so repeated calls involving the same image object are faster.
 
     It is recommended to install the indexed-gzip package,
     which will further speed this up.
+
+    Parameters
+    ----------
+    map1 : Nifti1Image
+    map2 : Nifti1Image
+
+    Returns
+    -------
+    CompareMapsResult
     """
 
-    a1, a2 = [m.get_fdata().squeeze() for m in (map1, map2)]
+    # use the arrays in their stored dtype; get_fdata() would create and keep
+    # a float64 copy on each image object.
+    a1, a2 = [np.asanyarray(m.dataobj).squeeze() for m in (map1, map2)]
 
     def homog(XYZ):
         return np.c_[XYZ, np.ones(XYZ.shape[0])]
@@ -444,7 +499,7 @@ def compare_maps(map1: Nifti1Image, map2: Nifti1Image):
         return np.split(XYZ, 3, axis=1)
 
     # Compute the nonzero voxels in map2 and their correspondences in map1
-    XYZnz2 = nonzero_coordinates(a2)
+    XYZnz2 = _cached_nonzero_coordinates(map2, a2)
     N2 = XYZnz2.shape[0]
     warp2on1 = np.dot(np.linalg.inv(map1.affine), map2.affine)
     XYZnz2on1 = (np.dot(warp2on1, homog(XYZnz2).T).T[:, :3] + 0.5).astype("int")
@@ -479,7 +534,7 @@ def compare_maps(map1: Nifti1Image, map2: Nifti1Image):
         )
 
     # Compute the nonzero voxels in map1 with their correspondences in map2
-    XYZnz1 = nonzero_coordinates(a1)
+    XYZnz1 = _cached_nonzero_coordinates(map1, a1)
     N1 = XYZnz1.shape[0]
     warp1on2 = np.dot(np.linalg.inv(map2.affine), map1.affine)
 
@@ -496,8 +551,8 @@ def compare_maps(map1: Nifti1Image, map2: Nifti1Image):
     Xa2, Ya2, Za2 = colsplit(XYZa2[valid, :])
 
     # pearson's r wrt to full size image
-    x = a1[Xa1, Ya1, Za1].squeeze()
-    y = a2[Xa2, Ya2, Za2].squeeze()
+    x = a1[Xa1, Ya1, Za1].squeeze().astype("float64")
+    y = a2[Xa2, Ya2, Za2].squeeze().astype("float64")
     mu_x = x.sum() / a1.size
     mu_y = y.sum() / a2.size
     x0 = x - mu_x

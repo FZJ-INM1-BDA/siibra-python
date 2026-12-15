@@ -163,7 +163,7 @@ class WagstylProfileLoader:
             .warp(space)
             .transform(np.linalg.inv(mask.affine), space=None)
         )
-        arr = mask.get_fdata()
+        arr = np.asanyarray(mask.dataobj)
         XYZ = np.array(voxels.as_list()).astype('int')
         X, Y, Z = np.split(
             XYZ[np.all((XYZ < arr.shape) & (XYZ > 0), axis=1), :],

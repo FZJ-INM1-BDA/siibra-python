@@ -40,7 +40,7 @@ from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 from ebrains_drive import BucketApiClient
 import json
-from functools import wraps
+from functools import wraps, lru_cache
 from concurrent.futures import ThreadPoolExecutor
 
 
@@ -133,7 +133,8 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
             else tuple(int(rgb[p:p + 2], 16) for p in [1, 3, 5])
         )
         self._supported_spaces = None  # computed on 1st call of self.supported_spaces
-        self._CACHED_REGION_SEARCHES = {}
+        # bounded per-instance cache of region searches
+        self.find = lru_cache(maxsize=3)(self.find)
         self._str_aliases = None
 
     def get_related_regions(self) -> Iterable["RegionRelationAssessments"]:
@@ -266,9 +267,9 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
 
     def find(
         self,
-        regionspec,
-        filter_children=False,
-        find_topmost=True,
+        regionspec: Union[str, re.Pattern, int, 'Region'],
+        filter_children: bool = False,
+        find_topmost: bool = True,
     ) -> List['Region']:
         """
         Find regions that match the given region specification in the subtree
@@ -291,15 +292,16 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
         -------
         list[Region]
             list of regions matching to the regionspec
+
+        Note
+        ----
+        The results of the last 3 searches are cached per region instance.
+        The returned list is shared with the cache and must not be modified.
+
         Tip
         ---
         See example 01-003, find regions.
         """
-        key = (regionspec, filter_children, find_topmost)
-        MEM = self._CACHED_REGION_SEARCHES
-        if key in MEM:
-            return MEM[key]
-
         if isinstance(regionspec, str):
             regex_match = self._regex_re.match(regionspec)
             if regex_match:
@@ -360,7 +362,7 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
         found_regions = sorted(set(candidates), key=lambda r: r.depth)
 
         # reverse is set to True, since SequenceMatcher().ratio(), higher == better
-        MEM[key] = (
+        return (
             sorted(
                 found_regions,
                 reverse=True,
@@ -369,8 +371,6 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
             if type(regionspec) == str
             else found_regions
         )
-
-        return MEM[key]
 
     def matches(self, regionspec):
         """
@@ -490,7 +490,7 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
                 if (maptype == MapType.STATISTICAL) and (threshold is not None):
                     logger.info(f"Thresholding statistical map at {threshold}")
                     result = Nifti1Image(
-                        (result.get_fdata() > threshold).astype('uint8'),
+                        (np.asanyarray(result.dataobj) > threshold).astype('uint8'),
                         result.affine
                     )
                 break
@@ -516,8 +516,9 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
                                 "and the aggregated subtree mask is not supported. "
                                 f"Try fetching masks of the children: {self.children}"
                             )
-                        updates = mask.get_fdata() > dataobj
-                        dataobj[updates] = mask.get_fdata()[updates]
+                        mask_arr = np.asanyarray(mask.dataobj)
+                        updates = mask_arr > dataobj
+                        dataobj[updates] = mask_arr[updates]
             if dataobj is not None:
                 result = Nifti1Image(dataobj, affine)
 
@@ -729,7 +730,7 @@ class Region(anytree.NodeMixin, concept.AtlasConcept):
         scale = affine_scaling(pimg.affine)
 
         # compute properties of labelled volume
-        A = np.asarray(pimg.get_fdata(), dtype=np.int32).squeeze()
+        A = np.asarray(np.asanyarray(pimg.dataobj), dtype=np.int32).squeeze()
         C = measure.label(A)
 
         # compute spatial properties of each connected component
