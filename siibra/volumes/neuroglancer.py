@@ -30,6 +30,23 @@ import numpy as np
 from typing import Union, Dict, Tuple
 
 
+def _accessor_for(url: str):
+    """
+    The accessor neuroglancer_scripts picks for `url`. If it reads over
+    http, the GET of its session is decorated with
+    `requests.with_service_account`, so that in noninteractive mode it also
+    reads private EBRAINS data-proxy buckets; in "off" mode, nothing changes.
+
+    neuroglancer_scripts reads `info` without a token to tell whether a
+    volume is sharded, so private sharded volumes cannot be read.
+    """
+    accessor = get_accessor_for_url(url)
+    session = getattr(accessor, "_session", None)
+    if session is not None:
+        session.get = requests.with_service_account(session.get)
+    return accessor
+
+
 class NeuroglancerProvider(volume.VolumeProvider, srctype="neuroglancer/precomputed"):
 
     def __init__(self, url: Union[str, Dict[str, str]]):
@@ -224,7 +241,7 @@ class NeuroglancerVolume:
             )
 
     def _bootstrap(self):
-        accessor = get_accessor_for_url(self.url)
+        accessor = _accessor_for(self.url)
         self._io = get_IO_for_existing_dataset(accessor)
         self._scales_cached = sorted(
             [NeuroglancerScale(self, i) for i in self._io.info["scales"]]
