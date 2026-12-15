@@ -81,8 +81,11 @@ class Cache:
         """
         if cls._instance is None:
             if SIIBRA_CACHEDIR:
-                cls.folder = SIIBRA_CACHEDIR
-            cls.folder = assert_folder(cls.folder)
+                # used as given: no fallback to a temporary folder
+                cls.folder = os.path.abspath(os.path.expanduser(SIIBRA_CACHEDIR))
+                os.makedirs(cls.folder, exist_ok=True)
+            else:
+                cls.folder = assert_folder(cls.folder)
             cls._instance = cls.__new__(cls)
             if SKIP_CACHEINIT_MAINTENANCE:
                 logger.debug("Will not run maintenance on cache as SKIP_CACHE_MAINTENANCE is set to True.")
