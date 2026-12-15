@@ -53,6 +53,9 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 HBP_AUTH_TOKEN = os.getenv("HBP_AUTH_TOKEN")
 KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID")
 KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET")
+# Folder of siibra's cache, used as given ("~" is expanded). If unset, a
+# folder in the user's own cache directory, or a temporary folder if that
+# cannot be written to.
 SIIBRA_CACHEDIR = os.getenv("SIIBRA_CACHEDIR")
 SIIBRA_CACHE_SIZE_GIB = float(os.getenv("SIIBRA_CACHE_SIZE_GIB", 2))
 SIIBRA_LOG_LEVEL = os.getenv("SIIBRA_LOG_LEVEL", "INFO")

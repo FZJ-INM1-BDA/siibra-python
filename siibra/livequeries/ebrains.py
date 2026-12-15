@@ -15,10 +15,10 @@
 """Query data features published as Ebrains datasets with AtlasConcepts"""
 
 from collections import defaultdict
-import hashlib
 import re
 from packaging.version import Version
-from typing import Dict, TYPE_CHECKING
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 
 from . import query
 from ..features.dataset import ebrains as _ebrains
@@ -29,23 +29,6 @@ from ..core.concept import get_registry
 
 if TYPE_CHECKING:
     from ..core.region import Region
-
-
-def _write_ignored_datasets(ignored: Dict[str, str]) -> str:
-    """
-    Write the ids and names of ignored datasets to a file in the siibra
-    cache, and return its path. The file is named by its content, so that
-    repeated queries reuse it.
-    """
-    digest = hashlib.sha256("\n".join(sorted(ignored)).encode("utf-8")).hexdigest()
-    path = cache.CACHE.build_filename(f"ebrains-unknown-species-{digest}", suffix=".txt")
-
-    def write(tmp):
-        with open(tmp, "w", encoding="utf-8") as f:
-            for dsid, dsname in ignored.items():
-                f.write(f"{dsid} {dsname}\n")
-
-    return cache.CACHE._fill(path, write)
 
 
 class EbrainsFeatureQuery(query.LiveQuery, args=[], FeatureType=_ebrains.EbrainsDataFeature):
@@ -128,11 +111,17 @@ class EbrainsFeatureQuery(query.LiveQuery, args=[], FeatureType=_ebrains.Ebrains
                     versioned_datasets[name][version] = dset
 
         if len(invalid_species_datasets) > 0:
-            logger.warning(
-                f"{len(invalid_species_datasets)} datasets have been ignored, "
-                "because siibra could not decode their species. "
-                f"See {_write_ignored_datasets(invalid_species_datasets)}"
-            )
+            with NamedTemporaryFile(
+                mode="w", prefix="ebrains-ignored-datasets-", suffix=".txt",
+                dir=cache.CACHE.folder, delete=False, encoding="utf-8",
+            ) as f:
+                for dsid, dsname in invalid_species_datasets.items():
+                    f.write(f"{dsid} {dsname}\n")
+                logger.warning(
+                    f"{len(invalid_species_datasets)} datasets have been ignored, "
+                    "because siibra could not decode their species. "
+                    f"See {f.name}"
+                )
 
         # if versioned datasets have been recorded, register only
         # the newest one with older ones linked as a version history.
