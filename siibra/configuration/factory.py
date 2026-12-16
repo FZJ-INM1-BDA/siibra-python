@@ -517,14 +517,14 @@ class Factory:
     @classmethod
     @build_type("siibra/feature/geom/v0.1")
     def build_geom_feat(cls, spec: dict):
-        from siibra.features.dataset.ebrains import GeometryDataFeature
+        from siibra.features.dataset.ebrains import BaseGeometryDataFeature
         copied_spec = {**spec}
         copied_spec['id'] = copied_spec.pop("@id")
         copied_spec.pop("@type", None)
         
         species = Species.decode(copied_spec.pop("ebrains"))
         created_anchor = anchor.AnatomicalAnchor(species)
-        return GeometryDataFeature(anchor=created_anchor, **copied_spec)
+        return BaseGeometryDataFeature(anchor=created_anchor, **copied_spec)
 
 
     @classmethod

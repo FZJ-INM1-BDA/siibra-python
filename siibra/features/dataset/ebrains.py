@@ -85,14 +85,36 @@ class EbrainsDataFeature(feature.Feature, category="other"):
         fh.writestr("doi.md", DOI_TMPL.format(doi=self.url))
 
 
-class GeometryDataFeature(
-    EbrainsDataFeature, configuration_folder="features/geometry", category="other"
-):
-    def __init__(self, dataset_version_id, anchor, id: str, name: str, modality: str = "other", **kwargs):
-        super().__init__(dataset_version_id, anchor)
+class BaseGeometryDataFeature(feature.Feature, configuration_folder="features/geometry", category="other"):
+    
+    def __new__(cls, dataset_version_id=None, *args, **kwargs):
+        if dataset_version_id and cls is BaseGeometryDataFeature:
+            # dispatch to the Ebrains-backed subclass; Python will then call
+            # EbrainsGeometryDataFeature.__init__ with the original args
+            return super().__new__(EbrainsGeometryDataFeature)
+        return super().__new__(cls)
+
+    def __init__(self, name, modality, anchor, prerelease=False, id=None, category="other", **kwargs):
+        super().__init__(modality, "", anchor, [], prerelease, id)
+        self._name = name
+        self._category = category
+    
+    @property
+    def name(self):
+        return self._name
+    
+    @property
+    def category(self):
+        return self._category
+
+
+class EbrainsGeometryDataFeature(BaseGeometryDataFeature, EbrainsDataFeature):
+    def __init__(self, dataset_version_id, anchor, id: str, name: str, modality: str = "other", category="other", **kwargs):
+        EbrainsDataFeature.__init__(self, dataset_version_id, anchor)
         self._id = id
         self._name = name
         self._modality = modality
+        self._category = category
 
     @property
     def id(self):
@@ -105,3 +127,7 @@ class GeometryDataFeature(
     @property
     def name(self):
         return self._name
+    
+    @property
+    def category(self):
+        return self._category
