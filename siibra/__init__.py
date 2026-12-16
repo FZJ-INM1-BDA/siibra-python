@@ -31,7 +31,7 @@ from .core import (
     space as _space
 )
 from .volumes import parcellationmap as _parcellationmap
-from .retrieval.requests import CACHE as cache
+from .retrieval.requests import CACHE as cache, EbrainsRequest as _EbrainsRequest
 from .retrieval.cache import Warmup, WarmupLevel
 from .locations import Point, PointCloud, Plane, BoundingBox
 
@@ -43,6 +43,9 @@ find_regions = _parcellation.find_regions
 from_json = factory.Factory.from_json
 use_configuration = configuration.Configuration.use_configuration
 extend_configuration = configuration.Configuration.extend_configuration
+# for private EBRAINS data-proxy buckets
+set_ebrains_token = _EbrainsRequest.set_token
+fetch_ebrains_token = _EbrainsRequest.fetch_token
 
 
 def __getattr__(attr: str):
@@ -267,6 +270,8 @@ def __dir__():
         "BoundingBox",
         "QUIET",
         "VERBOSE",
+        "fetch_ebrains_token",
+        "set_ebrains_token",
         "vocabularies",
         "__version__",
         "cache",

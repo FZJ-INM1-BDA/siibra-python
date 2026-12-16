@@ -55,7 +55,9 @@ KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID")
 KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET")
 # Folder of siibra's cache, used as given ("~" is expanded). If unset, a
 # folder in the user's own cache directory, or a temporary folder if that
-# cannot be written to.
+# cannot be written to. Data from private EBRAINS buckets is cached there
+# like everything else, so do not share it with people who should not see
+# that data.
 SIIBRA_CACHEDIR = os.getenv("SIIBRA_CACHEDIR")
 SIIBRA_CACHE_SIZE_GIB = float(os.getenv("SIIBRA_CACHE_SIZE_GIB", 2))
 SIIBRA_LOG_LEVEL = os.getenv("SIIBRA_LOG_LEVEL", "INFO")

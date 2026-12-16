@@ -305,6 +305,8 @@ class NeuroglancerVolume:
     def io(self) -> PrecomputedIO:
         if self._io is None:
             accessor = HttpAccessor(self.url)
+            # so that it also reads private EBRAINS data-proxy buckets
+            accessor._session.get = requests.EbrainsRequest.with_user_token(accessor._session.get)
             self._io = get_IO_for_existing_dataset(accessor)
         return self._io
 
