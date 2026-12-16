@@ -9,9 +9,11 @@ from time import sleep, time
 import numpy as np
 import pytest
 import requests_mock
+from neuroglancer_scripts.accessor import DataAccessError
 
 import siibra
 from siibra.retrieval import requests as req_module
+from siibra.retrieval.exceptions import EbrainsLoginNotCompletedError
 from siibra.retrieval.requests import (
     CACHE,
     DECODERS,
@@ -45,6 +47,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(EbrainsRequest, "_private_buckets", set())
     monkeypatch.setattr(EbrainsRequest, "_KG_API_TOKEN", None)
     monkeypatch.setattr(EbrainsRequest, "_last_login_error", None)
+    monkeypatch.setattr(EbrainsRequest, "_login_not_completed", None)
     monkeypatch.delenv("HBP_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(EbrainsRequest, "_device_flow_allowed", staticmethod(lambda: True))
     return folder
@@ -394,7 +397,7 @@ def test_errors_say_who_refused_and_why(device_flow):
         with pytest.raises(SiibraHttpRequestError) as e:
             HttpRequest(CSV_URL).get()
     assert e.value.status_code == 403
-    assert "object.example.org" in str(e.value) and "status 403 Forbidden" in str(e.value)
+    assert "Forbidden (from the download link at object.example.org)" in str(e.value)
     # nothing of the signed link: not its query, nor what the store echoes of it
     assert "temp_url_sig" not in str(e.value) and "SignatureProvided" not in str(e.value)
 
@@ -483,3 +486,148 @@ def test_device_flow_logs_no_device_code_or_tokens(iam, caplog):
         assert "DEVICE-CODE-1234" not in logged
         assert "REFRESH-TOKEN-1234" not in logged
         assert issued["token"] not in logged
+
+
+# --- failures of private objects: handled like those of public ones -----------------
+
+VOLUME = f"{BASE}/volume"
+CHUNK = f"{VOLUME}/1_1_1/0-4_0-4_0-4"
+VOLUME_INFO = {
+    "type": "image", "data_type": "uint8", "num_channels": 1,
+    "scales": [{
+        "key": "1_1_1", "size": [4, 4, 4], "resolution": [1, 1, 1], "voxel_offset": [0, 0, 0],
+        "chunk_sizes": [[4, 4, 4]], "encoding": "raw",
+    }],
+}
+
+
+def read_private_chunk():
+    return NeuroglancerVolume(VOLUME).io.read_chunk("1_1_1", (0, 4, 0, 4, 0, 4))
+
+
+def test_missing_private_chunk_is_a_data_access_error_like_a_public_one(device_flow):
+    # siibra skips chunks that raise DataAccessError: sparse volumes leave empty chunks unwritten
+    with requests_mock.Mocker() as m:
+        serve_private_object(m, f"{VOLUME}/info", json.dumps(VOLUME_INFO).encode())
+        m.get(CHUNK, status_code=404, json={"detail": "Object not found"})  # no link for a missing object
+        with pytest.raises(DataAccessError) as e:
+            read_private_chunk()
+    assert "Object not found" in str(e.value)
+
+
+def test_failed_private_download_is_a_data_access_error_without_the_signed_link(device_flow):
+    link = f"{STORE}/swift/chunk?temp_url_sig=sig"
+    with requests_mock.Mocker() as m:
+        serve_private_object(m, f"{VOLUME}/info", json.dumps(VOLUME_INFO).encode())
+        m.get(CHUNK, headers={"Content-Type": "application/json"}, json={"url": link})
+        m.get(link, status_code=404, reason="Not Found", text="<SignatureProvided>sig</SignatureProvided>")
+        with pytest.raises(DataAccessError) as e:
+            read_private_chunk()
+    message = f"{e.value} {e.value.__cause__}"
+    assert "404" in message and CHUNK in message
+    assert "temp_url_sig" not in message and "SignatureProvided" not in message
+
+
+def test_no_access_to_a_private_volume_is_not_a_data_access_error(device_flow):
+    # siibra would skip it silently as an empty chunk; the user has to act instead
+    with requests_mock.Mocker() as m:
+        serve_private_object(m, f"{VOLUME}/info", b"{}", has_access=lambda token: False)
+        with pytest.raises(EbrainsAccessDeniedError):
+            NeuroglancerVolume(VOLUME).io
+
+
+def test_missing_private_object_fails_like_a_public_one(device_flow):
+    with requests_mock.Mocker() as m:
+        m.get(CSV_URL, [{"status_code": 401}, {"status_code": 404, "json": {"detail": "Object not found"}}])
+        with pytest.raises(SiibraHttpRequestError) as e:
+            HttpRequest(CSV_URL).get()
+    assert e.value.status_code == 404 and not isinstance(e.value, EbrainsAccessDeniedError)
+
+
+# --- a login the user did not complete -------------------------------------------------
+
+@pytest.fixture
+def abandoned_login(monkeypatch):
+    """Fake device flow that the user does not complete, counting its calls."""
+    calls = []
+
+    def abandoned(cls, **kwargs):
+        calls.append(1)
+        raise EbrainsLoginNotCompletedError("exceeded max attempts: 12, aborting...")
+
+    monkeypatch.setattr(EbrainsRequest, "device_flow", classmethod(abandoned))
+    return calls
+
+
+def read_csvs(m, n: int):
+    """Read n private objects one after another; the errors they raise."""
+    errors = []
+    for i in range(n):
+        url = f"{BASE}/t{i}.csv"
+        serve_private_object(m, url, CSV)
+        try:
+            HttpRequest(url).get()
+        except EbrainsLoginRequiredError as e:
+            errors.append(e)
+    return errors
+
+
+def test_an_uncompleted_login_is_not_started_again(abandoned_login):
+    with requests_mock.Mocker() as m:
+        errors = read_csvs(m, 3)
+    assert len(errors) == 3
+    assert len(abandoned_login) == 1
+    assert "siibra.fetch_ebrains_token()" in str(errors[-1])
+    assert isinstance(errors[-1].__cause__, EbrainsLoginNotCompletedError)
+
+
+def test_a_token_given_after_an_uncompleted_login_is_used(abandoned_login, monkeypatch):
+    with requests_mock.Mocker() as m:
+        assert len(read_csvs(m, 1)) == 1
+        siibra.set_ebrains_token(make_jwt(3600))
+        assert read_csvs(m, 2) == []
+        EbrainsRequest._KG_API_TOKEN = None
+        monkeypatch.setenv("HBP_AUTH_TOKEN", make_jwt(3600))
+        assert read_csvs(m, 3) == []
+    assert len(abandoned_login) == 1
+
+
+def test_set_token_and_fetch_token_allow_the_login_again(abandoned_login):
+    with requests_mock.Mocker() as m:
+        read_csvs(m, 2)
+        with pytest.raises(EbrainsLoginNotCompletedError):
+            siibra.fetch_ebrains_token()  # an explicit login is always started
+        read_csvs(m, 2)  # and private objects may prompt again afterwards
+        siibra.set_ebrains_token(make_jwt(-3600))  # expired, so a login is needed
+        read_csvs(m, 2)
+    assert len(abandoned_login) == 4
+
+
+def test_other_login_failures_are_tried_again(monkeypatch):
+    calls = []
+
+    def unreachable(cls, **kwargs):
+        calls.append(1)
+        raise req_module._exceptions.EbrainsAuthenticationError("503 Service Unavailable")
+
+    monkeypatch.setattr(EbrainsRequest, "device_flow", classmethod(unreachable))
+    with requests_mock.Mocker() as m:
+        assert len(read_csvs(m, 2)) == 2
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("error", ["access_denied", "expired_token"])
+def test_device_flow_stops_when_the_login_is_refused_or_expires(iam, error):
+    m, _ = iam
+    m.post(f"{IAM}/token", status_code=400, json={"error": error})
+    with pytest.raises(EbrainsLoginNotCompletedError, match=error):
+        EbrainsRequest.device_flow()
+    assert len([r for r in m.request_history if r.url == f"{IAM}/token"]) == 1
+
+
+def test_device_flow_that_times_out_is_not_completed(iam, monkeypatch):
+    m, _ = iam
+    monkeypatch.setattr(EbrainsRequest, "_IAM_DEVICE_MAXTRIES", 2)
+    m.post(f"{IAM}/token", status_code=400, json={"error": "authorization_pending"})
+    with pytest.raises(EbrainsLoginNotCompletedError):
+        EbrainsRequest.device_flow()

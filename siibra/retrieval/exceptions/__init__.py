@@ -25,3 +25,12 @@ class TagNotFoundException(Exception):
 
 class EbrainsAuthenticationError(Exception):
     pass
+
+
+class EbrainsLoginNotCompletedError(EbrainsAuthenticationError):
+    """
+    The interactive EBRAINS login was started, but the user did not complete
+    it: it timed out, or the user refused it. Not raised for errors of the
+    network or of EBRAINS IAM.
+    """
+    pass

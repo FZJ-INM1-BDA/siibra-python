@@ -15,6 +15,7 @@
 """Request files with decoders, lazy loading, and caching."""
 
 import base64
+import io
 import json
 from zipfile import ZipFile
 import requests
@@ -434,7 +435,10 @@ class HttpRequest:
 
             with r:  # release the connection, also when raising below
                 if not r.ok:
-                    raise SiibraHttpRequestError(status_code=r.status_code, url=self.url)
+                    raise SiibraHttpRequestError(
+                        status_code=r.status_code, url=self.url,
+                        msg=f"Cannot execute http request: {r.reason}." if r.reason else "Cannot execute http request.",
+                    )
 
                 size_bytes = int(r.headers.get("content-length", 0))
                 show_progress = size_bytes > min_bytesize_with_no_progress_info
@@ -604,6 +608,9 @@ class EbrainsRequest(HttpRequest):
     _LOGIN_LOCK = threading.Lock()
     _login_attempts = 0
     _last_login_error: Optional[Exception] = None
+    # A login for a private bucket that the user did not complete. Not started
+    # again in this session, until set_token() or fetch_token() is called.
+    _login_not_completed: Optional[Exception] = None
 
     # Objects in private data-proxy buckets, see _fetch_private_object()
     _BUCKET_URL = re.compile(r"^https://data-proxy\.ebrains\.eu/api/v1/buckets/(?P<bucket>[^/?#]+)")
@@ -659,6 +666,7 @@ class EbrainsRequest(HttpRequest):
 
         :ref:`Details on how to access EBRAINS are here.<accessEBRAINS>`
         """
+        cls._login_not_completed = None  # an explicit login, see _login_for_private_bucket()
         cls.device_flow(**kwargs)
 
     @staticmethod
@@ -737,7 +745,7 @@ class EbrainsRequest(HttpRequest):
                     f"exceeded max attempts: {cls._IAM_DEVICE_MAXTRIES}, aborting..."
                 )
                 logger.error(message)
-                raise _exceptions.EbrainsAuthenticationError(message)
+                raise _exceptions.EbrainsLoginNotCompletedError(message)
             attempt_number += 1
             resp = requests.post(
                 url=cls._IAM_TOKEN_ENDPOINT,
@@ -767,6 +775,11 @@ class EbrainsRequest(HttpRequest):
                 error = json_resp.get("error")
                 if error == "slow_down":
                     sleep_timer += 1
+                if error in ("access_denied", "expired_token"):
+                    # the user refused the login, or let it expire: polling on cannot succeed
+                    raise _exceptions.EbrainsLoginNotCompletedError(
+                        f"The EBRAINS login was not completed ({error})."
+                    )
                 logger.debug(f"400 error: {resp.content}")
                 continue
 
@@ -776,6 +789,7 @@ class EbrainsRequest(HttpRequest):
     def set_token(cls, token):
         logger.info("Setting EBRAINS authentication token.")
         cls._KG_API_TOKEN = token
+        cls._login_not_completed = None
 
     @staticmethod
     def _token_claims(token: str) -> dict:
@@ -817,7 +831,10 @@ class EbrainsRequest(HttpRequest):
         Run the device flow, to get a user token for an object in a private
         data-proxy bucket. If several requests need a login at once, e.g.
         reading chunks in parallel, only the first starts the device flow,
-        and the others use its outcome.
+        and the others use its outcome. If the user does not complete the
+        login, it is not started again in this session, so that reading many
+        objects does not prompt for each; `set_token()` and `fetch_token()`
+        allow it again.
 
         Parameters
         ----------
@@ -833,12 +850,24 @@ class EbrainsRequest(HttpRequest):
         """
         attempts_before = cls._login_attempts
         with cls._LOGIN_LOCK:
-            if cls._login_attempts != attempts_before and cls._last_login_error is not None:
-                # another request just tried, and failed
-                raise EbrainsLoginRequiredError(url, msg=str(cls._last_login_error)) from cls._last_login_error
             token = cls._user_token()
             if token is not None and token != stale_token and not cls._token_expired(token):
-                return token  # another request logged in meanwhile
+                # a token arrived meanwhile: another request's login, set_token() or $HBP_AUTH_TOKEN
+                return token
+            if cls._login_not_completed is not None:
+                # the user did not complete an earlier login: do not prompt again for each object
+                raise EbrainsLoginRequiredError(
+                    url,
+                    msg=(
+                        "This data is not publicly accessible, and the EBRAINS login earlier in this "
+                        f"session was not completed ({cls._login_not_completed}). siibra does not start "
+                        "it again on its own: log in with siibra.fetch_ebrains_token(), or provide your "
+                        "token with siibra.set_ebrains_token()."
+                    ),
+                ) from cls._login_not_completed
+            if cls._login_attempts != attempts_before and cls._last_login_error is not None:
+                # another request tried while this one waited, and failed
+                raise EbrainsLoginRequiredError(url, msg=str(cls._last_login_error)) from cls._last_login_error
 
             try:
                 if not cls._device_flow_allowed():
@@ -856,6 +885,9 @@ class EbrainsRequest(HttpRequest):
                 cls._last_login_error = None
             except Exception as e:
                 cls._last_login_error = e
+                if isinstance(e, _exceptions.EbrainsLoginNotCompletedError):
+                    # remembered; other errors, e.g. of the network, are not, so a later request retries
+                    cls._login_not_completed = e
                 raise EbrainsLoginRequiredError(url, msg=str(e)) from e
             finally:
                 cls._login_attempts += 1
@@ -868,12 +900,16 @@ class EbrainsRequest(HttpRequest):
         return None if match is None else match.group("bucket")
 
     @classmethod
-    def _temporary_link(cls, url: str, params: Optional[dict] = None, timeout=None) -> str:
+    def _temporary_link(cls, url: str, params: Optional[dict] = None, timeout=None) -> Union[str, requests.Response]:
         """
         Ask the data-proxy, with the user's token, for a temporary download
         link to an object in a private bucket (`redirect=false`, without
         following redirects). Logs in first if there is no token, or it has
         expired.
+
+        Returns the link, or, if the data-proxy fails for another reason than
+        access, e.g. 404 for a missing object, a failed response as a GET of
+        `url` would give, see `_failed_response()`.
 
         Raises
         ------
@@ -882,7 +918,7 @@ class EbrainsRequest(HttpRequest):
         EbrainsAccessDeniedError
             If the account has no access to the bucket.
         SiibraHttpRequestError
-            If the data-proxy gives no usable link.
+            If the data-proxy answers successfully, but without a usable link.
         """
         bucket = cls._bucket_of(url)
         if bucket is None:  # the token goes to data-proxy buckets only
@@ -925,9 +961,9 @@ class EbrainsRequest(HttpRequest):
                             "or log in with another account using siibra.fetch_ebrains_token()."
                         ),
                     )
-                raise SiibraHttpRequestError(
-                    url=url, status_code=r.status_code,
-                    msg=f"The EBRAINS data-proxy gave no download link ({detail}).",
+                # e.g. a missing object: failed like an anonymous GET would, for the caller to handle
+                return cls._failed_response(
+                    url, r.status_code, f"{r.reason or 'Error'} (the EBRAINS data-proxy gave no download link: {detail})"
                 )
         if not link:
             raise SiibraHttpRequestError(
@@ -950,26 +986,51 @@ class EbrainsRequest(HttpRequest):
         without it. The caller's other headers, e.g. a byte range, and
         arguments, e.g. `stream`, are kept for the download.
 
+        Like a GET, returns a failed response if the object cannot be read
+        for another reason than access, e.g. 404 for a missing object, see
+        `_failed_response()`. Callers handle it as they handle a failed
+        anonymous GET: neuroglancer-scripts, for example, turns it into a
+        `DataAccessError`, so that siibra skips a missing chunk.
+
         Raises
         ------
         EbrainsLoginRequiredError, EbrainsAccessDeniedError
-            See `_temporary_link()`.
+            See `_temporary_link()`: the user has to act, so these are not
+            failed responses, which callers may skip silently.
         SiibraHttpRequestError
-            If the data-proxy gives no usable link, or the download fails.
+            If the data-proxy answers successfully, but without a usable link.
         """
         link = cls._temporary_link(url, params=kwargs.get("params"), timeout=kwargs.get("timeout"))
+        if isinstance(link, requests.Response):
+            return link
         headers = {key: val for key, val in (kwargs.get("headers") or {}).items() if key.lower() != "authorization"}
         other_kwargs = {key: val for key, val in kwargs.items() if key not in ("headers", "params", "auth")}
         r = cls._AUTH_SESSION.get(link, headers=headers, **other_kwargs)
         if r.ok:
             return r
         r.close()
-        # status only: object stores may echo parts of the signed link in their answers
-        status = f"status {r.status_code} {r.reason}" if r.reason else f"status {r.status_code}"
-        raise SiibraHttpRequestError(
-            url=url, status_code=r.status_code,
-            msg=f"The download link from the EBRAINS data-proxy failed at {urllib.parse.urlsplit(link).netloc} ({status}).",
+        return cls._failed_response(
+            url, r.status_code,
+            f"{r.reason or 'Error'} (from the download link at {urllib.parse.urlsplit(link).netloc})",
         )
+
+    @staticmethod
+    def _failed_response(url: str, status_code: int, reason: str) -> requests.Response:
+        """
+        A failed response to a GET of `url`, for the callers of
+        `_fetch_private_object()`: they handle it as any other, e.g.
+        `raise_for_status()` raises `requests.HTTPError`.
+
+        It holds only the status and `reason`, and has `url` as its URL: not
+        the signed download link, nor the answer's body, in which object
+        stores may echo parts of the link.
+        """
+        r = requests.Response()
+        r.status_code = status_code
+        r.reason = reason
+        r.url = url
+        r.raw = io.BytesIO()  # an empty body, readable and closable like a real one
+        return r
 
     @classmethod
     def with_user_token(cls, get: Callable[..., requests.Response]) -> Callable[..., requests.Response]:
