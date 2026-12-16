@@ -29,12 +29,13 @@ gives the region's functional fingerprint across all activation maps.
 
 # %%
 import siibra
-from nilearn import plotting
-import matplotlib.pyplot as plt
-# sphinx_gallery_thumbnail_number = 1
 
 # %%
 # We start with the whole parcellation. Querying Julich-Brain v3.1 for
 # regional functional activation returns one feature whose data has
 # activation maps as rows and regions as columns.
 julich_brain = siibra.parcellations.get("julich 3.1")
+julichbrain_func_activation = siibra.features.get(
+    julich_brain, siibra.features.functional.RegionalFunctionalActivation
+)[0]
+print(julichbrain_func_activation.name)
