@@ -11,7 +11,7 @@
             "type": "string"
         },
         "modality": {
-            "description": "Also names the folder of the bundles' terminal region tables, see BundleFilterQuery.",
+            "description": "Also selects the folder of the bundles' terminal region tables, see BundleFilterQuery.MODALITY_FOLDERS.",
             "type": "string"
         },
         "description": {
@@ -26,7 +26,7 @@
         "space": {
             "$ref": "/config_schema/at_id.json"
         },
-        "trx": {
+        "file": {
             "description": "URL or path of a TRX file whose groups are the bundles. Streamlines are in the space, in RAS+ mm.",
             "type": "string"
         }
@@ -35,6 +35,6 @@
         "@type",
         "modality",
         "space",
-        "trx"
+        "file"
     ]
 }

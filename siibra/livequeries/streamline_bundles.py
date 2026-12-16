@@ -44,13 +44,15 @@ class BundleFilterQuery(LiveQuery, args=[], FeatureType=StreamlineFiberBundles):
     per bundle, named in the first column as the TRX group, one column per
     region name, and 1 where the bundle terminates in the region. Region
     names are matched exactly. The tables of a tractogram are in the folder
-    ``terminal_region_tables/<modality folder>/``, where the folder is named
-    after the modality (see :meth:`modality_folder`). The table for a
-    parcellation has the parcellation's key between underscores in its file
-    name, e.g. ``MNI152_JBA31_LABELLED_connectivity_matrix_long_bundles.tsv``.
+    ``dMRI_streamline_tracks/<modality folder>/terminal_region_tables/``,
+    where the modality folder is given by :attr:`MODALITY_FOLDERS`; a
+    tractogram whose modality has no folder there yields nothing. The table
+    for a parcellation has the parcellation's key between underscores in its
+    file name, e.g. ``MNI152_JBA31_LABELLED_connectivity_matrix_long_bundles.tsv``.
     """
 
     BUCKET = "ebrains2-t13-chenonceau-hi-res-dmri-bund"
+    BASE_FOLDER = "dMRI_streamline_tracks"
     TABLE_FOLDER = "terminal_region_tables"
     # parcellations with termination tables, by id, with the key in their table names
     PARCELLATION_KEYS = {
@@ -75,7 +77,11 @@ class BundleFilterQuery(LiveQuery, args=[], FeatureType=StreamlineFiberBundles):
     @classmethod
     def _table(cls, modality: str, parcellation_key: str) -> Optional[pd.DataFrame]:
         """The termination table of a modality and parcellation, read once, or None."""
-        folder = f"dMRI_streamline_tracks/{cls.MODALITY_FOLDERS[modality]}/{cls.TABLE_FOLDER}"
+        modality_folder = cls.MODALITY_FOLDERS.get(modality)
+        if modality_folder is None:
+            logger.debug(f"No termination tables for the modality {modality!r}")
+            return None
+        folder = f"{cls.BASE_FOLDER}/{modality_folder}/{cls.TABLE_FOLDER}"
         if (folder, parcellation_key) not in cls._tables:
             table = None
             try:

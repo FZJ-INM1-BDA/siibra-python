@@ -27,7 +27,7 @@ def spec(tmp_path):
         "modality": "Streamline long fiber bundles",
         "species": "Homo sapiens",
         "space": {"@id": "test-space"},
-        "trx": write_trx(tmp_path / "bundles.trx"),
+        "file": write_trx(tmp_path / "bundles.trx"),
     }
 
 
@@ -52,14 +52,14 @@ def test_spec_matches_the_schema(spec, monkeypatch):
         schema = json.load(f)
     jsonschema.validate(spec, schema, resolver=get_ref(schema))
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate({k: v for k, v in spec.items() if k != "trx"}, schema, resolver=get_ref(schema))
+        jsonschema.validate({k: v for k, v in spec.items() if k != "file"}, schema, resolver=get_ref(schema))
 
 
 def test_builds_from_spec(feature, spec):
     assert isinstance(feature, StreamlineFiberBundles)
     assert feature.name == "Long fiber bundles (Streamline long fiber bundles)"
     assert feature.modality == "Streamline long fiber bundles"
-    assert feature._loader.url == spec["trx"]
+    assert feature._loader.url == spec["file"]
 
 
 def test_anchored_to_species_only(feature):

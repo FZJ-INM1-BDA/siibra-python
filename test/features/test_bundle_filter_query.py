@@ -41,7 +41,7 @@ MODALITY = "Streamline long fiber bundles"
 
 @pytest.fixture
 def bucket(tmp_path):
-    folder = tmp_path / "bucket" / "terminal_region_tables" / "streamline_long_fiber_bundles"
+    folder = tmp_path / "bucket" / "dMRI_streamline_tracks" / "long_bundles_in_MNI" / "terminal_region_tables"
     folder.mkdir(parents=True)
     TABLE.to_csv(folder / "MNI152_TEST_LABELLED_connectivity_matrix_long_bundles.tsv", sep="\t", index=False)
     # another parcellation's table, whose key contains this one's
@@ -57,7 +57,7 @@ def tractogram(tmp_path):
         "modality": MODALITY,
         "species": "Homo sapiens",
         "space": {"@id": "test-space"},
-        "trx": write_trx(tmp_path / "bundles.trx"),
+        "file": write_trx(tmp_path / "bundles.trx"),
     })
 
 
@@ -71,11 +71,6 @@ def setup(bucket, tractogram, monkeypatch):
 
 def query(concept):
     return BundleFilterQuery().query(concept)
-
-
-def test_modality_folder():
-    assert BundleFilterQuery.modality_folder("Streamline long fiber bundles") == "streamline_long_fiber_bundles"
-    assert BundleFilterQuery.modality_folder("U-fibers (short)") == "u_fibers_short"
 
 
 def test_leaf_region_yields_the_bundles_terminating_in_it(tractogram):
@@ -117,10 +112,22 @@ def test_parcellation_without_tables_yields_nothing():
     assert query(OTHER_PARCELLATION.children[0]) == []
 
 
-def test_modality_without_tables_yields_nothing(tractogram, monkeypatch):
+def with_modality(tractogram, modality, monkeypatch):
+    """Make the tractogram of another modality the only preconfigured one."""
     other = tractogram._filter_by_bundles(None, tractogram.anchor)
-    other._modality_cached = "Streamline short fiber bundles"
+    other._modality_cached = modality
     monkeypatch.setattr(StreamlineFiberBundles, "_get_instances", classmethod(lambda cls, **kw: [other]))
+
+
+def test_modality_without_folder_yields_nothing(tractogram, monkeypatch):
+    with_modality(tractogram, "Streamline test-only fiber bundles", monkeypatch)
+    assert query(HOC1_LEFT) == []
+
+
+def test_modality_without_tables_yields_nothing(tractogram, monkeypatch):
+    modality = "Streamline test-only fiber bundles"
+    monkeypatch.setitem(BundleFilterQuery.MODALITY_FOLDERS, modality, "test_only_bundles_in_MNI")
+    with_modality(tractogram, modality, monkeypatch)
     assert query(HOC1_LEFT) == []
 
 
