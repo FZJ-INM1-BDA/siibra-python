@@ -381,7 +381,8 @@ class Feature:
 
         clsname, *concepts, fid = rest
 
-        Features = Cls.parse_featuretype(clsname)
+        Features = [F for F in Cls.SUBCLASSES if F.__name__ == clsname] \
+            or Cls.parse_featuretype(clsname)
 
         if len(Features) == 0:
             raise ParseLiveQueryIdException(f"classname {clsname!r} could not be parsed correctly. {feature_id!r}")
