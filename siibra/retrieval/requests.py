@@ -14,17 +14,20 @@
 # limitations under the License.
 """Request files with decoders, lazy loading, and caching."""
 
+import base64
 import json
 from zipfile import ZipFile
 import requests
 import os
+import re
 import shutil
+import threading
 from pathlib import Path
 import urllib.parse
-from typing import List, Callable, TYPE_CHECKING, Literal, Optional, Union
+from typing import List, Callable, TYPE_CHECKING, Literal, Optional, Set, Union
 from enum import Enum
 from functools import wraps
-from time import sleep
+from time import sleep, time
 from dataclasses import dataclass, field, replace as replace_dataclass_fields
 
 import numpy as np
@@ -39,7 +42,6 @@ from .cache import CACHE, cache_user_fn
 from .. import __version__
 from ..commons import (
     logger,
-    HBP_AUTH_TOKEN,
     KEYCLOAK_CLIENT_ID,
     KEYCLOAK_CLIENT_SECRET,
     siibra_tqdm,
@@ -300,6 +302,26 @@ class SiibraHttpRequestError(Exception):
         return f"{self.msg}\n\tStatus code: {self.status_code}\n\tUrl: {self.url:76.76}"
 
 
+class EbrainsLoginRequiredError(SiibraHttpRequestError, _exceptions.EbrainsAuthenticationError):
+    """
+    A private EBRAINS data-proxy bucket needs the user's EBRAINS token, and
+    siibra has none: the login is not possible here, or it failed. Both a
+    `SiibraHttpRequestError` and an `EbrainsAuthenticationError`.
+    """
+    def __init__(self, url: str, msg: str):
+        SiibraHttpRequestError.__init__(self, url=url, status_code=401, msg=msg)
+
+
+class EbrainsAccessDeniedError(SiibraHttpRequestError, _exceptions.EbrainsAuthenticationError):
+    """
+    A private EBRAINS data-proxy bucket refused the user's EBRAINS token: the
+    account has no access to it. Both a `SiibraHttpRequestError` and an
+    `EbrainsAuthenticationError`.
+    """
+    def __init__(self, url: str, msg: str, status_code: int = 403):
+        SiibraHttpRequestError.__init__(self, url=url, status_code=status_code, msg=msg)
+
+
 class HttpRequest:
     def __init__(
         self,
@@ -389,7 +411,8 @@ class HttpRequest:
                 key: self.kwargs[key] for key in self.kwargs if key != "headers"
             }
 
-            http_method = _SESSION.post if self.post else _SESSION.get
+            # _get can read private data-proxy buckets if authorized, see with_user_token
+            http_method = _SESSION.post if self.post else _get
             try:
                 r = http_method(
                     self.url,
@@ -555,18 +578,42 @@ class ZipfileRequest(HttpRequest):
 class EbrainsRequest(HttpRequest):
     """
     Implements lazy loading of HTTP Knowledge graph queries.
+
+    Also holds the user's EBRAINS token, and reads objects in private
+    data-proxy buckets with it, see `with_user_token`.
     """
 
+    # The user's token from set_token() or the device flow. $HBP_AUTH_TOKEN is
+    # read at each use instead, so that a new value takes effect.
     _KG_API_TOKEN: str = None
     _IAM_ENDPOINT: str = "https://iam.ebrains.eu/auth/realms/hbp"
     _IAM_DEVICE_ENDPOINT: str = None
     _IAM_DEVICE_MAXTRIES = 12
     _IAM_DEVICE_POLLING_INTERVAL_SEC = 5
     _IAM_DEVICE_FLOW_CLIENTID = "siibra"
+    # Scopes the device flow requests unless given others. "team" puts the
+    # user's collab roles into the token, which the data-proxy needs to grant
+    # access to private collab buckets.
+    _IAM_DEVICE_FLOW_SCOPE = ["openid", "team"]
 
     keycloak_endpoint = (
         "https://iam.ebrains.eu/auth/realms/hbp/protocol/openid-connect/token"
     )
+
+    # Logins for private buckets run one at a time, see _login_for_private_bucket()
+    _LOGIN_LOCK = threading.Lock()
+    _login_attempts = 0
+    _last_login_error: Optional[Exception] = None
+
+    # Objects in private data-proxy buckets, see _fetch_private_object()
+    _BUCKET_URL = re.compile(r"^https://data-proxy\.ebrains\.eu/api/v1/buckets/(?P<bucket>[^/?#]+)")
+    # Buckets that answered 401 in this session, read with the token right away
+    _private_buckets: Set[str] = set()
+    # For the requests that carry the user's token to private buckets, and the
+    # downloads of the temporary links they return. Kept apart from _SESSION,
+    # so that nothing returned to a request with the token, e.g. a cookie, is
+    # sent along with later requests without it.
+    _AUTH_SESSION = requests.Session()
 
     def __init__(
         self, url, decoder=None, params={}, msg_if_not_cached=None, post=False
@@ -606,29 +653,32 @@ class EbrainsRequest(HttpRequest):
     @classmethod
     def fetch_token(cls, **kwargs):
         """
-        Fetch an EBRAINS token using commandline-supplied username/password
-        using the data proxy endpoint.
+        Log in to EBRAINS with the interactive device flow, and use the
+        token for the rest of the session.
 
 
         :ref:`Details on how to access EBRAINS are here.<accessEBRAINS>`
         """
         cls.device_flow(**kwargs)
 
-    @classmethod
-    def device_flow(cls, **kwargs):
+    @staticmethod
+    def _device_flow_allowed() -> bool:
+        """Whether someone may be there to complete the interactive device flow."""
         import sys
 
-        if all(
+        return any(
             [
-                not sys.__stdout__.isatty(),  # if is tty, do not raise
-                not any(
+                sys.__stdout__ is not None and sys.__stdout__.isatty(),
+                any(
                     k in ["JPY_INTERRUPT_EVENT", "JPY_PARENT_PID"] for k in os.environ
-                ),  # if is notebook environment, do not raise
-                not os.getenv(
-                    "SIIBRA_ENABLE_DEVICE_FLOW"
-                ),  # if explicitly enabled by env var, do not raise
+                ),  # notebook environment
+                bool(os.getenv("SIIBRA_ENABLE_DEVICE_FLOW")),  # explicitly enabled
             ]
-        ):
+        )
+
+    @classmethod
+    def device_flow(cls, **kwargs):
+        if not cls._device_flow_allowed():
             raise _exceptions.EbrainsAuthenticationError(
                 "sys.stdout is not tty, SIIBRA_ENABLE_DEVICE_FLOW is not set,"
                 "and not running in a notebook. Are you running in batch mode?"
@@ -637,7 +687,7 @@ class EbrainsRequest(HttpRequest):
         cls.init_oidc()
 
         def get_scope() -> str:
-            scope = kwargs.get("scope")
+            scope = kwargs.get("scope", cls._IAM_DEVICE_FLOW_SCOPE)
             if not scope:
                 return None
             if not isinstance(scope, list):
@@ -649,7 +699,9 @@ class EbrainsRequest(HttpRequest):
             if len(scope) == 0:
                 logger.warning("provided empty list as scope... skipping")
                 return None
-            return "+".join(scope)
+            # space-separated, as OAuth defines it; the form encoding turns
+            # the spaces into "+", whereas a literal "+" would become "%2B"
+            return " ".join(scope)
 
         scope = get_scope()
 
@@ -661,7 +713,7 @@ class EbrainsRequest(HttpRequest):
         resp = requests.post(url=cls._IAM_DEVICE_ENDPOINT, data=data)
         resp.raise_for_status()
         resp_json = resp.json()
-        logger.debug("device flow, request full json:", resp_json)
+        logger.debug("Device flow started.")  # the response holds the device code: not logged
 
         assert "verification_uri_complete" in resp_json
         assert "device_code" in resp_json
@@ -698,9 +750,16 @@ class EbrainsRequest(HttpRequest):
 
             if resp.status_code == 200:
                 json_resp = resp.json()
-                logger.debug("Device flow successful:", json_resp)
+                logger.debug("Device flow successful.")  # the response holds the tokens: not logged
                 cls._KG_API_TOKEN = json_resp.get("access_token")
                 print("ebrains token successfully set.")
+                granted = str(cls._token_claims(cls._KG_API_TOKEN).get("scope", "")).split()
+                missing = [s for s in (scope or "").split() if s not in granted]
+                if granted and missing:
+                    logger.warning(
+                        f"The EBRAINS login did not grant the scopes {missing}. "
+                        "Without 'team', private collab buckets may refuse access."
+                    )
                 break
 
             if resp.status_code == 400:
@@ -715,19 +774,241 @@ class EbrainsRequest(HttpRequest):
 
     @classmethod
     def set_token(cls, token):
-        logger.info(f"Setting EBRAINS Knowledge Graph authentication token: {token}")
+        logger.info("Setting EBRAINS authentication token.")
         cls._KG_API_TOKEN = token
+
+    @staticmethod
+    def _token_claims(token: str) -> dict:
+        """The claims of a JWT access token, read without verifying it; empty if unreadable."""
+        try:
+            payload = token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(payload))
+            return claims if isinstance(claims, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _token_expired(token: str, leeway_sec: float = 30) -> bool:
+        """
+        Whether a JWT access token has expired, or will within `leeway_sec`.
+        False if its expiry cannot be read: the server decides then.
+        """
+        try:
+            return float(EbrainsRequest._token_claims(token)["exp"]) < time() + leeway_sec
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    @classmethod
+    def _user_token(cls) -> Optional[str]:
+        """
+        The token the user supplied, by `set_token()`, the device flow or
+        `$HBP_AUTH_TOKEN`, preferring one that has not expired.
+        """
+        tokens = [token for token in (cls._KG_API_TOKEN, os.getenv("HBP_AUTH_TOKEN")) if token]
+        for token in tokens:
+            if not cls._token_expired(token):
+                return token
+        return tokens[0] if tokens else None
+
+    @classmethod
+    def _login_for_private_bucket(cls, url: str, stale_token: Optional[str] = None) -> str:
+        """
+        Run the device flow, to get a user token for an object in a private
+        data-proxy bucket. If several requests need a login at once, e.g.
+        reading chunks in parallel, only the first starts the device flow,
+        and the others use its outcome.
+
+        Parameters
+        ----------
+        url: str
+            The object that needs the login, for messages.
+        stale_token: str, optional
+            The missing or expired token that made the caller log in.
+
+        Raises
+        ------
+        EbrainsLoginRequiredError
+            If the login is not possible here, or fails.
+        """
+        attempts_before = cls._login_attempts
+        with cls._LOGIN_LOCK:
+            if cls._login_attempts != attempts_before and cls._last_login_error is not None:
+                # another request just tried, and failed
+                raise EbrainsLoginRequiredError(url, msg=str(cls._last_login_error)) from cls._last_login_error
+            token = cls._user_token()
+            if token is not None and token != stale_token and not cls._token_expired(token):
+                return token  # another request logged in meanwhile
+
+            try:
+                if not cls._device_flow_allowed():
+                    raise _exceptions.EbrainsAuthenticationError(
+                        "This data is not publicly accessible and needs an EBRAINS login, "
+                        "but siibra cannot start the interactive login in a non-interactive "
+                        "session. Provide your EBRAINS token with siibra.set_ebrains_token() "
+                        "or $HBP_AUTH_TOKEN, or set SIIBRA_ENABLE_DEVICE_FLOW=1 to allow the login."
+                    )
+                logger.warning("This data is not publicly accessible, please login.")
+                cls.device_flow()
+                token = cls._user_token()
+                if token is None:
+                    raise _exceptions.EbrainsAuthenticationError("The EBRAINS login gave no token.")
+                cls._last_login_error = None
+            except Exception as e:
+                cls._last_login_error = e
+                raise EbrainsLoginRequiredError(url, msg=str(e)) from e
+            finally:
+                cls._login_attempts += 1
+            return token
+
+    @classmethod
+    def _bucket_of(cls, url: str) -> Optional[str]:
+        """The data-proxy bucket that `url` points into, if any."""
+        match = cls._BUCKET_URL.match(url) if isinstance(url, str) else None
+        return None if match is None else match.group("bucket")
+
+    @classmethod
+    def _temporary_link(cls, url: str, params: Optional[dict] = None, timeout=None) -> str:
+        """
+        Ask the data-proxy, with the user's token, for a temporary download
+        link to an object in a private bucket (`redirect=false`, without
+        following redirects). Logs in first if there is no token, or it has
+        expired.
+
+        Raises
+        ------
+        EbrainsLoginRequiredError
+            If a login is needed, and not possible here or fails.
+        EbrainsAccessDeniedError
+            If the account has no access to the bucket.
+        SiibraHttpRequestError
+            If the data-proxy gives no usable link.
+        """
+        bucket = cls._bucket_of(url)
+        if bucket is None:  # the token goes to data-proxy buckets only
+            raise ValueError(f"Not an object in an EBRAINS data-proxy bucket: {url}")
+        token = cls._user_token()
+        if token is None or cls._token_expired(token):
+            token = cls._login_for_private_bucket(url, stale_token=token)
+        with cls._AUTH_SESSION.get(
+            url,
+            params={**dict(params or {}), "redirect": "false"},
+            headers={**USER_AGENT_HEADER, "Authorization": f"Bearer {token}"},
+            allow_redirects=False,  # a redirect must not carry the token along
+            timeout=timeout,
+        ) as r:
+            if r.is_redirect:  # the data-proxy redirected anyway
+                # an absolute Location replaces the URL; a relative one is resolved against it
+                link = urllib.parse.urljoin(url, r.headers["Location"])
+            elif r.ok:
+                try:
+                    body = r.json()
+                except requests.exceptions.JSONDecodeError:
+                    body = None
+                link = body.get("url") if isinstance(body, dict) else None
+            else:
+                # the reason the data-proxy gave, shortened
+                try:
+                    body = r.json()
+                    reason = body.get("detail", r.text) if isinstance(body, dict) else r.text
+                except requests.exceptions.JSONDecodeError:
+                    reason = r.text
+                reason = " ".join(str(reason).split())[:300]
+                detail = f"status {r.status_code}: {reason}" if reason else f"status {r.status_code}"
+                if r.status_code in (401, 403):
+                    # the token has not expired as far as siibra can tell, so no new login
+                    raise EbrainsAccessDeniedError(
+                        url=url, status_code=r.status_code,
+                        msg=(
+                            "Your EBRAINS account has no access to the private data-proxy bucket "
+                            f"'{bucket}' ({detail}). Ask the bucket's owners for access, "
+                            "or log in with another account using siibra.fetch_ebrains_token()."
+                        ),
+                    )
+                raise SiibraHttpRequestError(
+                    url=url, status_code=r.status_code,
+                    msg=f"The EBRAINS data-proxy gave no download link ({detail}).",
+                )
+        if not link:
+            raise SiibraHttpRequestError(
+                url=url, status_code=r.status_code,
+                msg="The EBRAINS data-proxy answered without a download link.",
+            )
+        if urllib.parse.urlsplit(link).scheme != "https":
+            raise SiibraHttpRequestError(
+                url=url, status_code=r.status_code,
+                msg="The EBRAINS data-proxy gave a download link without https, which siibra does not use.",
+            )
+        return link
+
+    @classmethod
+    def _fetch_private_object(cls, url: str, **kwargs) -> requests.Response:
+        """
+        GET an object in a private data-proxy bucket with the user's token,
+        as the official EBRAINS client (ebrains-storage) does: get a
+        temporary download link with the token, then download the link
+        without it. The caller's other headers, e.g. a byte range, and
+        arguments, e.g. `stream`, are kept for the download.
+
+        Raises
+        ------
+        EbrainsLoginRequiredError, EbrainsAccessDeniedError
+            See `_temporary_link()`.
+        SiibraHttpRequestError
+            If the data-proxy gives no usable link, or the download fails.
+        """
+        link = cls._temporary_link(url, params=kwargs.get("params"), timeout=kwargs.get("timeout"))
+        headers = {key: val for key, val in (kwargs.get("headers") or {}).items() if key.lower() != "authorization"}
+        other_kwargs = {key: val for key, val in kwargs.items() if key not in ("headers", "params", "auth")}
+        r = cls._AUTH_SESSION.get(link, headers=headers, **other_kwargs)
+        if r.ok:
+            return r
+        r.close()
+        # status only: object stores may echo parts of the signed link in their answers
+        status = f"status {r.status_code} {r.reason}" if r.reason else f"status {r.status_code}"
+        raise SiibraHttpRequestError(
+            url=url, status_code=r.status_code,
+            msg=f"The download link from the EBRAINS data-proxy failed at {urllib.parse.urlsplit(link).netloc} ({status}).",
+        )
+
+    @classmethod
+    def with_user_token(cls, get: Callable[..., requests.Response]) -> Callable[..., requests.Response]:
+        """
+        Decorate a GET function that takes a URL and keyword arguments, such
+        as a session's `get`, so that it also reads private EBRAINS
+        data-proxy buckets.
+
+        A GET that a data-proxy bucket answers with 401 is repeated with the
+        user's EBRAINS token, from `siibra.set_ebrains_token()`,
+        `$HBP_AUTH_TOKEN` or the interactive login started then, see
+        `_fetch_private_object()`. The bucket is remembered as private, so
+        that later GETs to it skip the anonymous attempt. Everything else is
+        `get` unchanged.
+
+        Such data is cached like any other, see SIIBRA_CACHEDIR in siibra.commons.
+        """
+        @wraps(get)
+        def get_with_user_token(url: str, **kwargs) -> requests.Response:
+            bucket = cls._bucket_of(url)
+            if bucket is None:
+                return get(url, **kwargs)
+            if bucket not in cls._private_buckets:
+                r = get(url, **kwargs)
+                if r.status_code != 401:
+                    return r
+                r.close()
+                cls._private_buckets.add(bucket)
+                logger.info(f"The EBRAINS data-proxy bucket '{bucket}' is private; reading it with your EBRAINS token.")
+            return cls._fetch_private_object(url, **kwargs)
+
+        return get_with_user_token
 
     @property
     def kg_token(self):
-        # token is available, return it
-        if self.__class__._KG_API_TOKEN is not None:
-            return self.__class__._KG_API_TOKEN
-
-        # See if a token is directly provided in  $HBP_AUTH_TOKEN
-        if HBP_AUTH_TOKEN:
-            self.__class__._KG_API_TOKEN = HBP_AUTH_TOKEN
-            return self.__class__._KG_API_TOKEN
+        # the user's token, from set_token(), the device flow or $HBP_AUTH_TOKEN
+        user_token = self._user_token()
+        if user_token is not None:
+            return user_token
 
         # try KEYCLOAK. Requires the following environment variables set:
         # KEYCLOAK_ENDPOINT, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET
@@ -781,6 +1062,12 @@ class EbrainsRequest(HttpRequest):
         """Evaluate KG Token is evaluated only on execution of the request."""
         self.kwargs = {"headers": self.auth_headers, "params": self.params}
         return super().get()
+
+
+@EbrainsRequest.with_user_token
+def _get(url: str, **kwargs) -> requests.Response:
+    """The GET of HttpRequest: `_SESSION.get`, which also reads private data-proxy buckets."""
+    return _SESSION.get(url, **kwargs)
 
 
 def try_all_connectors():

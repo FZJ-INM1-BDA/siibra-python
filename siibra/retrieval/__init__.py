@@ -22,6 +22,13 @@ from .repositories import (
     LocalFileRepository,
     ZipfileConnector
 )
-from .requests import HttpRequest, ZipfileRequest, EbrainsRequest, SiibraHttpRequestError
+from .requests import (
+    HttpRequest,
+    ZipfileRequest,
+    EbrainsRequest,
+    SiibraHttpRequestError,
+    EbrainsLoginRequiredError,
+    EbrainsAccessDeniedError,
+)
 from .cache import CACHE
 from .exceptions import NoSiibraConfigMirrorsAvailableException, TagNotFoundException
