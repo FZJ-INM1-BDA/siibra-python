@@ -55,14 +55,9 @@ class LFPQuery(
     def resolve_db_rows(self, concept: structure.BrainStructure) -> pd.DataFrame:
         df = database_as_df()
         if isinstance(concept, region.Region):
-            unique_regions = set(df["whs_label"].unique())
-            if concept.name in unique_regions:
-                mask = df["whs_label"] == concept.name
-            else:
-                regions = [
-                    d.name for d in concept.descendants if d.name in unique_regions
-                ]
-                mask = df["whs_label"].isin(regions)
+            # recordings labelled with the region itself or any region below it
+            names = {concept.name} | {d.name for d in concept.descendants}
+            mask = df["whs_label"].isin(names)
         elif isinstance(concept, Location):
             entries_as_ptcld = PointCloud(
                 df[["whs_x", "whs_y", "whs_z"]],
