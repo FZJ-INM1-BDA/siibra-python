@@ -163,12 +163,13 @@ class BigBrainProfileQuery(
                 values=loader._profiles[i],
                 boundaries=loader._boundary_depths[i],
             )
-            prof.anchor._assignments[concept] = _anchor.AnatomicalAssignment(
+            prof.anchor._assignments[concept] = [_anchor.AnatomicalAssignment(
                 query_structure=concept,
                 assigned_structure=concept,
                 qualification=_anchor.Qualification.CONTAINED,
                 explanation=f"Surface vertex of BigBrain cortical profile was filtered using {concept}",
-            )
+            )]
+            prof.anchor._last_matched_concept = concept
             prof.datasets = [WagstylProfileLoader.DATASET]
             features.append(prof)
 
@@ -239,12 +240,13 @@ class LayerwiseBigBrainIntensityQuery(
                 matched_profiles[layer_labels == layer].std() for layer in range(1, 7)
             ],
         )
-        result.anchor._assignments[concept] = _anchor.AnatomicalAssignment(
+        result.anchor._assignments[concept] = [_anchor.AnatomicalAssignment(
             query_structure=concept,
             assigned_structure=concept,
             qualification=_anchor.Qualification.CONTAINED,
             explanation=f"Surface vertices of BigBrain cortical profiles were filtered using {concept}",
-        )
+        )]
+        result.anchor._last_matched_concept = concept
         result.datasets = [WagstylProfileLoader.DATASET]
 
         return [result]
@@ -374,11 +376,12 @@ class BigBrain1MicronPatchQuery(
                     anchor = _anchor.AnatomicalAnchor(
                         location=patch, species="Homo sapiens"
                     )
-                    anchor._assignments[concept] = _anchor.AnatomicalAssignment(
+                    anchor._assignments[concept] = [_anchor.AnatomicalAssignment(
                         query_structure=query_vol,
                         assigned_structure=s,
                         qualification=_anchor.Qualification.CONTAINED
-                    )
+                    )]
+                    anchor._last_matched_concept = concept
                     features.append(
                         BigBrain1MicronPatch(
                             patch=patch,
