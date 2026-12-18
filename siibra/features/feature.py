@@ -465,14 +465,26 @@ class Feature:
 
     @classmethod
     def _parse_featuretype(cls, feature_type: str) -> List[Type['Feature']]:
-        ftypes = sorted({
-            feattype
-            for FeatDataCls, feattypes in cls._SUBCLASSES.items()
+        """
+        Decode a modality string into the feature types it names, with their
+        subclasses. A type's name, e.g. "LocalFieldPotential" or "local field
+        potential", resolves to that type only. Otherwise, every type whose
+        name contains all words of the string resolves.
+        """
+        name = feature_type.replace(" ", "").lower()
+        matched = [
+            FeatDataCls for FeatDataCls in cls._SUBCLASSES
+            if FeatDataCls.__name__.lower() == name
+        ] or [
+            FeatDataCls for FeatDataCls in cls._SUBCLASSES
             if all(w.lower() in FeatDataCls.__name__.lower() for w in feature_type.split())
-            for feattype in feattypes
+        ]
+        return sorted({
+            feattype
+            for FeatDataCls in matched
+            for feattype in cls._SUBCLASSES[FeatDataCls]
             if getattr(feattype, 'category')
         }, key=lambda t: t.__name__)
-        return sorted(ftypes, key=lambda t: t.__name__)
 
     @classmethod
     def _livequery(cls, concept: Union[region.Region, parcellation.Parcellation, space.Space], **kwargs) -> List['Feature']:
